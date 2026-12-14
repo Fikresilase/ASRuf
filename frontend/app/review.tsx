@@ -299,12 +299,6 @@ export default function Review({
                 }
               />
             </div>
-            <details>
-              <summary>
-                {job.id === "example" ? "Original script" : "Original ASR"}
-              </summary>
-              {t.raw}
-            </details>
           </article>
         ))}
       </section>

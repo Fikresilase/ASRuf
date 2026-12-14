@@ -8,7 +8,7 @@ test("review, save and export a speaker turn", async ({ page }) => {
     status: "Ready",
     version: 0,
     turns: [
-      { start: 0, speaker: "Speaker 1", raw: "Hello", html: "<p>Hello</p>" },
+      { start: 0, speaker: "Speaker 1", html: "<p>Hello</p>" },
     ],
   };
   await page.route("**/jobs", (route) => route.fulfill({ json: [job] }));
@@ -47,6 +47,7 @@ test("review, save and export a speaker turn", async ({ page }) => {
   page.once("dialog", (dialog) => dialog.accept("Agent"));
   await page.getByText("Speaker 1").click();
   const editor = page.locator(".tiptap");
+  await expect(page.locator("details")).toHaveCount(0);
   await editor.fill("Reviewed");
   await expect.poll(() => job.turns[0]?.html).toContain("Reviewed");
   expect(job.turns[0]?.speaker).toBe("Agent");

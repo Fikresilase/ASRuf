@@ -9,7 +9,6 @@ export const languages = {
 export type Turn = {
   speaker: string;
   start: number;
-  raw: string;
   html: string;
 };
 export type Job = {
@@ -35,9 +34,8 @@ export function sample(): Job {
     cleaned: false,
     turns:
       JSON.parse(sessionStorage.getItem("example") || "null") ??
-      lines.map((raw, i) => ({
-        raw,
-        html: "<p>" + raw + "</p>",
+      lines.map((line, i) => ({
+        html: "<p>" + line + "</p>",
         speaker: i ? "Customer" : "Agent",
         start: i ? 5.7 : 0,
       })),

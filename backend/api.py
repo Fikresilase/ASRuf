@@ -76,7 +76,10 @@ def document(uid: UUID):
     if not row:
         raise HTTPException(404, "Recording missing.")
     if row["status"] == "Ready":
-        row["turns"] = get(f"{uid}/draft-{row['version']}")
+        row["turns"] = [
+            {key: turn[key] for key in ("start", "speaker", "html")}
+            for turn in get(f"{uid}/draft-{row['version']}")
+        ]
     return row
 
 

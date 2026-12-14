@@ -78,8 +78,7 @@ h2 {
   overflow-wrap: anywhere;
 }
 p,
-span,
-details {
+span {
   color: #5c7073;
 }
 button,
@@ -156,8 +155,7 @@ section {
   opacity: 0;
   cursor: pointer;
 }
-.drop span,
-details {
+.drop span {
   font-size: 13px;
 }
 .row {
@@ -400,9 +398,6 @@ article button {
 .tiptap p {
   margin: 8px 0;
   color: #172e32;
-}
-summary {
-  cursor: pointer;
 }
 @media (max-width: 600px) {
   section {

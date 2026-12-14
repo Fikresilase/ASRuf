@@ -57,7 +57,10 @@ def test_recording_and_draft():
         }
         assert client.put(path, json=edit).json()["version"] == 1
         assert client.put(path, json=edit).status_code == 409
-        assert client.get(path).json()["turns"] == [dict(turn, html="<p>edited</p>")]
+        assert client.get(path).json()["turns"] == [
+            {"start": 0, "speaker": "Speaker 1", "html": "<p>edited</p>"}
+        ]
+        assert api.get(f"{uid}/draft-1")[0]["raw"] == "test"
     finally:
         with api.db() as conn:
             conn.execute("DELETE FROM jobs WHERE id=%s", (uid,))

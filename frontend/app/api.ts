@@ -15,12 +15,34 @@ export type Turn = {
 export type Job = {
   id: string;
   name: string;
-  language: keyof typeof languages;
+  language: keyof typeof languages | "en";
   status: string;
   version: number;
   turns: Turn[];
   cleaned: boolean;
 };
+export function sample(): Job {
+  const lines = [
+    "Hello. This is the support desk. How can I help you with your phone today?",
+    "My phone stopped working this morning. My number is five four three two one.",
+  ];
+  return {
+    id: "example",
+    language: "en",
+    name: "Sample call",
+    status: "Ready",
+    version: 0,
+    cleaned: false,
+    turns:
+      JSON.parse(sessionStorage.getItem("example") || "null") ??
+      lines.map((raw, i) => ({
+        raw,
+        html: "<p>" + raw + "</p>",
+        speaker: i ? "Customer" : "Agent",
+        start: i ? 5.7 : 0,
+      })),
+  };
+}
 export async function request(path: string, options?: RequestInit) {
   const response = await fetch(api + "/jobs" + path, options);
   if (!response.ok)

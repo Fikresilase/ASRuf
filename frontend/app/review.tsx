@@ -56,7 +56,10 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
       barGap: 2,
       waveColor: "#9eb9b6",
       progressColor: "#007969",
-      url: api + "/jobs/" + job.id + "/audio",
+      url:
+        job.id === "example"
+          ? "/example.mp3"
+          : api + "/jobs/" + job.id + "/audio",
     });
     wave.current = player;
     player.on("play", () => play(true));
@@ -81,6 +84,11 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
     try {
       while (persisted.current !== current.current) {
         const snapshot = current.current;
+        if (job.id === "example") {
+          sessionStorage.setItem("example", JSON.stringify(snapshot));
+          persisted.current = snapshot;
+          continue;
+        }
         const result = await request("/" + job.id, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -173,10 +181,18 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
         </button>
       </div>
       <h2>{job.name}</h2>
-      {!job.cleaned && (
+      {job.id === "example" ? (
         <p>
-          Gemma cleanup incomplete or unavailable. Check against the recording.
+          Synthetic recording with a scripted transcript. Edits stay in this
+          tab.
         </p>
+      ) : (
+        !job.cleaned && (
+          <p>
+            Gemma cleanup incomplete or unavailable. Check against the
+            recording.
+          </p>
+        )
       )}
       <section className="controls">
         <div ref={container} />
@@ -274,7 +290,9 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
               />
             </div>
             <details>
-              <summary>Original ASR</summary>
+              <summary>
+                {job.id === "example" ? "Original script" : "Original ASR"}
+              </summary>
               {t.raw}
             </details>
           </article>

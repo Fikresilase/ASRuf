@@ -9,13 +9,14 @@ import {
   ChevronRight,
 } from "lucide-react";
 import Review from "./review";
-import { request, languages, type Job } from "./api";
+import { request, languages, sample, type Job } from "./api";
 
 export default function Home() {
   const [signed, login] = useState(false),
     [rows, list] = useState<Job[]>([]),
     [doc, open] = useState<Job>();
   const [file, select] = useState<File>(),
+    [online, connected] = useState<boolean>(),
     [lang, language] = useState("am"),
     [busy, wait] = useState(false),
     [error, warn] = useState("");
@@ -26,10 +27,13 @@ export default function Home() {
     const refresh = () =>
       request("")
         .then((r) => {
-          if (live) list(r);
+          if (live) {
+            list(r);
+            connected(true);
+          }
         })
         .catch(() => {
-          if (live) warn("Cannot reach the transcription server.");
+          if (live) connected(false);
         });
     refresh();
     const timer = setInterval(refresh, 3500);
@@ -153,7 +157,7 @@ export default function Home() {
               </label>
               <button
                 className="primary right"
-                disabled={!file || busy}
+                disabled={!file || busy || !online}
                 onClick={submit}
               >
                 {busy ? "Uploading…" : "Transcribe"}
@@ -161,13 +165,25 @@ export default function Home() {
               </button>
             </div>
           </section>
+          {online === false && (
+            <p role="status">
+              The private transcription server is offline. You can still review
+              the sample call.
+            </p>
+          )}
           {error && (
             <p role="alert">
               {error} <button onClick={() => warn("")}>Dismiss</button>
             </p>
           )}
           <h2>Recordings</h2>
-          {!rows.length && <p>Your uploaded calls will appear here.</p>}
+          <button className="record" onClick={() => open(sample())}>
+            <FileAudio />
+            <b>Sample call</b>
+            <span>Two speakers · 0:12</span>
+            <strong className="right">Try editor</strong>
+            <ChevronRight />
+          </button>
           {rows.map((r) => (
             <button
               className="record"
@@ -181,7 +197,9 @@ export default function Home() {
             >
               <FileAudio />
               <b>{r.name}</b>
-              <span>{languages[r.language]}</span>
+              <span>
+                {r.language === "en" ? "English" : languages[r.language]}
+              </span>
               <strong className="right">{r.status}</strong>
               {r.status === "Ready" && <ChevronRight />}
             </button>

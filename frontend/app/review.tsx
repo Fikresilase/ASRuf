@@ -3,7 +3,6 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import WaveSurfer from "wavesurfer.js";
 import {
-  ArrowLeft,
   Play,
   Pause,
   Bold,
@@ -35,7 +34,13 @@ function Text({
 const stamp = (s: number) =>
   Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 
-export default function Review({ job, back }: { job: Job; back: () => void }) {
+export default function Review({
+  job,
+  lock,
+}: {
+  job: Job;
+  lock: (dirty: boolean) => void;
+}) {
   const [turns, set] = useState(job.turns),
     [editor, focus] = useState<Editor>(),
     [saved, status] = useState("Saved");
@@ -51,7 +56,7 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
   useEffect(() => {
     const player = WaveSurfer.create({
       container: container.current!,
-      height: 52,
+      height: 34,
       barWidth: 2,
       barGap: 2,
       waveColor: "#9eb9b6",
@@ -98,6 +103,7 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
         persisted.current = snapshot;
       }
       status("Saved");
+      lock(false);
     } catch (e) {
       status(String(e));
     } finally {
@@ -168,59 +174,56 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
   }
   return (
     <main className="review">
-      <div className="row">
-        <button disabled={saved !== "Saved"} onClick={back}>
-          <ArrowLeft />
-          Recordings
-        </button>
-        <span className="right">{saved}</span>
-        {saved.startsWith("Error") && <button onClick={save}>Retry</button>}
-        <button className="primary" onClick={download}>
+      <div className="row title">
+        <h1 title={job.name}>{job.name}</h1>
+        <button
+          className="right"
+          aria-label="Download as Word"
+          title="Download as Word"
+          onClick={download}
+        >
           <Download />
-          Word
         </button>
       </div>
-      <h2>{job.name}</h2>
-      {job.id === "example" ? (
-        <p>
-          Synthetic recording with a scripted transcript. Edits stay in this
-          tab.
+      {saved !== "Saved" && saved !== "Saving�" && (
+        <p role="alert">
+          {saved}
+          <button onClick={save}>Retry</button>
         </p>
-      ) : (
-        !job.cleaned && (
-          <p>
-            Gemma cleanup incomplete or unavailable. Check against the
-            recording.
-          </p>
-        )
       )}
+      {failed && <p role="alert">Audio unavailable</p>}
       <section className="controls">
-        <div ref={container} />
-        {failed && <p role="alert">Audio unavailable</p>}
-        <div className="row">
-          <button onClick={() => wave.current?.skip(-5)}>−5s</button>
+        <button onClick={() => wave.current?.skip(-5)}>−5s</button>
+        <button
+          aria-label={playing ? "Pause" : "Play"}
+          className="primary"
+          onClick={() => wave.current?.playPause()}
+        >
+          {playing ? <Pause /> : <Play />}
+        </button>
+        <button onClick={() => wave.current?.skip(5)}>+5s</button>
+        <span>{stamp(time)}</span>
+        <div className="wave" ref={container} />
+        <select
+          aria-label="Speed"
+          defaultValue="1"
+          onChange={(e) => wave.current?.setPlaybackRate(+e.target.value)}
+        >
+          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => (
+            <option value={n} key={n}>
+              {n}×
+            </option>
+          ))}
+        </select>
+      </section>
+      <section className="document">
+        <div
+          className="row tools"
+          role="toolbar"
+          aria-label="Text formatting"
+          onMouseDown={(e) => e.preventDefault()}
+        >
           <button
-            aria-label={playing ? "Pause" : "Play"}
-            className="primary"
-            onClick={() => wave.current?.playPause()}
-          >
-            {playing ? <Pause /> : <Play />}
-          </button>
-          <button onClick={() => wave.current?.skip(5)}>+5s</button>
-          <span>{stamp(time)}</span>
-          <select
-            aria-label="Speed"
-            defaultValue="1"
-            onChange={(e) => wave.current?.setPlaybackRate(+e.target.value)}
-          >
-            {[0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => (
-              <option value={n} key={n}>
-                {n}×
-              </option>
-            ))}
-          </select>
-          <button
-            className="right"
             aria-label="Bold"
             onClick={() => editor?.chain().focus().toggleBold().run()}
           >
@@ -245,8 +248,15 @@ export default function Review({ job, back }: { job: Job; back: () => void }) {
             <List />
           </button>
         </div>
-      </section>
-      <section>
+        {job.id === "example" ? (
+          <p className="notice">Scripted sample � Edits stay in this tab</p>
+        ) : (
+          !job.cleaned && (
+            <p className="notice">
+              Cleanup unavailable or incomplete. Check the recording.
+            </p>
+          )
+        )}
         {turns.map((t, i) => (
           <article key={i} className={active === i ? "active" : ""}>
             <div className="row">

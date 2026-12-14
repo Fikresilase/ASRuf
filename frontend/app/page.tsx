@@ -6,12 +6,17 @@ import {
   UploadCloud,
   FileAudio,
   LogOut,
-  ChevronRight,
+  PanelLeft,
+  SquarePen,
 } from "lucide-react";
 import Review from "./review";
 import { request, languages, sample, type Job } from "./api";
 
 export default function Home() {
+  const [drawer, toggle] = useState(false);
+  const [dirty, lock] = useState(false);
+  const [loading, fetching] = useState(false);
+  const [pending, track] = useState<string>();
   const [signed, login] = useState(false),
     [rows, list] = useState<Job[]>([]),
     [doc, open] = useState<Job>();
@@ -20,9 +25,37 @@ export default function Home() {
     [lang, language] = useState("am"),
     [busy, wait] = useState(false),
     [error, warn] = useState("");
+  const blocked = dirty || loading || busy;
+  async function navigate(id?: string) {
+    if (blocked) return;
+    track(undefined);
+    warn("");
+    fetching(true);
+    try {
+      const next =
+        id === "example" ? sample() : id ? await request("/" + id) : undefined;
+      open(next);
+      select(undefined);
+      toggle(false);
+      window.scrollTo(0, 0);
+    } catch {
+      warn("Could not open the transcript. Please try again.");
+    } finally {
+      fetching(false);
+    }
+  }
+  useEffect(() => {
+    if (!pending) return;
+    const job = rows.find((r) => r.id === pending);
+    if (job?.status === "Ready") void navigate(pending);
+    if (job?.status === "Failed") {
+      track(undefined);
+      warn("Transcription failed. Try another recording.");
+    }
+  }, [rows, pending, busy]);
   useEffect(() => login(sessionStorage.getItem("demo") === "yes"), []);
   useEffect(() => {
-    if (!signed || doc) return;
+    if (!signed) return;
     let live = true;
     const refresh = () =>
       request("")
@@ -41,7 +74,7 @@ export default function Home() {
       live = false;
       clearInterval(timer);
     };
-  }, [signed, doc]);
+  }, [signed]);
   async function submit() {
     if (!file) return;
     const data = new FormData();
@@ -52,6 +85,7 @@ export default function Home() {
     try {
       const row = await request("", { method: "POST", body: data });
       list((old) => [row, ...old.filter((r) => r.id !== row.id)]);
+      track(row.id);
       select(undefined);
     } catch (e) {
       warn(String(e));
@@ -60,28 +94,90 @@ export default function Home() {
     }
   }
   return (
-    <>
+    <div className={signed ? "shell" : ""}>
+      {signed && (
+        <>
+          {drawer && (
+            <button
+              className="shade"
+              aria-label="Close sidebar"
+              onClick={() => toggle(false)}
+            />
+          )}
+          <aside className={drawer ? "shown" : ""}>
+            <button
+              className="new"
+              disabled={blocked}
+              onClick={() => navigate()}
+            >
+              <SquarePen />
+              New transcription
+            </button>
+            <nav aria-label="Transcription history">
+              <h2>History</h2>
+              {rows.map((r) => (
+                <button
+                  className="entry"
+                  key={r.id}
+                  title={r.name}
+                  aria-current={doc?.id === r.id ? "page" : undefined}
+                  disabled={blocked || r.status !== "Ready"}
+                  onClick={() => navigate(r.id)}
+                >
+                  <span>{r.name}</span>
+                  {r.status !== "Ready" && <small>{r.status}</small>}
+                </button>
+              ))}
+              <button
+                className="entry"
+                disabled={blocked}
+                aria-current={doc?.id === "example" ? "page" : undefined}
+                onClick={() => navigate("example")}
+              >
+                <FileAudio />
+                Sample call
+              </button>
+            </nav>
+            <button
+              disabled={blocked}
+              onClick={() => {
+                sessionStorage.removeItem("demo");
+                open(undefined);
+                track(undefined);
+                login(false);
+                list([]);
+                toggle(false);
+                select(undefined);
+                warn("");
+              }}
+            >
+              <LogOut />
+              Sign out
+            </button>
+          </aside>
+        </>
+      )}
       <header>
-        <div className="brand">
-          <AudioLines size={30} />
-          ASRuf
-        </div>
-        <span className="divider" />
-        Call transcription
-        {signed && !doc && (
+        {signed && (
           <button
-            className="right"
-            onClick={() => {
-              sessionStorage.removeItem("demo");
-              login(false);
-              list([]);
-              select(undefined);
-            }}
+            className="menu"
+            aria-label="Open sidebar"
+            aria-expanded={drawer}
+            onClick={() => toggle(true)}
           >
-            Sign out <LogOut />
+            <PanelLeft />
           </button>
         )}
+        <div className="brand">
+          <AudioLines size={26} />
+          ASRuf
+        </div>
       </header>
+      {error && (
+        <p role="alert">
+          {error} <button onClick={() => warn("")}>Dismiss</button>
+        </p>
+      )}
       {!signed ? (
         <main className="login">
           <div className="signal">
@@ -116,96 +212,73 @@ export default function Home() {
           </button>
         </main>
       ) : doc ? (
-        <Review job={doc} back={() => open(undefined)} />
+        <Review key={doc.id} job={doc} lock={lock} />
       ) : (
         <main>
-          <small>WORKSPACE</small>
           <h1>New transcription</h1>
-          <section>
-            <label
-              className="drop"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                select(e.dataTransfer.files[0]);
-              }}
-            >
-              <input
-                key={file?.name}
-                type="file"
-                accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.opus"
-                onChange={(e) => select(e.target.files?.[0])}
-              />
-              {file ? <FileAudio /> : <UploadCloud />}
-              <b>{file?.name || "Drop a recording here or browse files"}</b>
-              <span>
-                {file
-                  ? "Choose another file"
-                  : "WAV, MP3, M4A, OGG, FLAC, AAC or OPUS · Up to 90 MB"}
-              </span>
-            </label>
-            <div className="row">
-              <label>
-                Spoken language{" "}
-                <select value={lang} onChange={(e) => language(e.target.value)}>
-                  {Object.entries(languages).map(([id, l]) => (
-                    <option key={id} value={id}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="primary right"
-                disabled={!file || busy || !online}
-                onClick={submit}
+          {pending ? (
+            <section role="status">
+              <FileAudio />
+              <h2>{rows.find((r) => r.id === pending)?.name}</h2>
+              <p>{rows.find((r) => r.id === pending)?.status}�</p>
+            </section>
+          ) : (
+            <section>
+              <label
+                className="drop"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  select(e.dataTransfer.files[0]);
+                }}
               >
-                {busy ? "Uploading…" : "Transcribe"}
-                <ArrowRight />
-              </button>
-            </div>
-          </section>
+                <input
+                  key={file?.name}
+                  type="file"
+                  accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.opus"
+                  onChange={(e) => select(e.target.files?.[0])}
+                />
+                {file ? <FileAudio /> : <UploadCloud />}
+                <b>{file?.name || "Drop a recording here or browse files"}</b>
+                <span>
+                  {file
+                    ? "Choose another file"
+                    : "WAV, MP3, M4A, OGG, FLAC, AAC or OPUS · Up to 90 MB"}
+                </span>
+              </label>
+              <div className="row">
+                <label>
+                  Spoken language{" "}
+                  <select
+                    value={lang}
+                    onChange={(e) => language(e.target.value)}
+                  >
+                    {Object.entries(languages).map(([id, l]) => (
+                      <option key={id} value={id}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="primary right"
+                  disabled={!file || busy || !online}
+                  onClick={submit}
+                >
+                  {busy ? "Uploading…" : "Transcribe"}
+                  <ArrowRight />
+                </button>
+              </div>
+            </section>
+          )}
           {online === false && (
             <p role="status">
               The private transcription server is offline. You can still review
               the sample call.
             </p>
           )}
-          {error && (
-            <p role="alert">
-              {error} <button onClick={() => warn("")}>Dismiss</button>
-            </p>
-          )}
-          <h2>Recordings</h2>
-          <button className="record" onClick={() => open(sample())}>
-            <FileAudio />
-            <b>Sample call</b>
-            <span>Two speakers · 0:12</span>
-            <strong className="right">Try editor</strong>
-            <ChevronRight />
-          </button>
-          {rows.map((r) => (
-            <button
-              className="record"
-              key={r.id}
-              disabled={r.status !== "Ready"}
-              onClick={() =>
-                request("/" + r.id)
-                  .then(open)
-                  .catch((e) => warn(String(e)))
-              }
-            >
-              <FileAudio />
-              <b>{r.name}</b>
-              <span>
-                {r.language === "en" ? "English" : languages[r.language]}
-              </span>
-              <strong className="right">{r.status}</strong>
-              {r.status === "Ready" && <ChevronRight />}
-            </button>
-          ))}
         </main>
       )}
-    </>
+    </div>
   );
 }

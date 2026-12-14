@@ -20,15 +20,13 @@ button,
   gap: 12px;
 }
 header {
-  background: white;
-  border-bottom: 1px solid #dce6e4;
-  padding: 0 6%;
-  height: 78px;
+  padding: 0 24px;
+  height: 58px;
   color: #547071;
   font-size: 14px;
 }
 .brand {
-  font-size: 24px;
+  font-size: 21px;
   letter-spacing: -1px;
   font-weight: 800;
   color: #123e40;
@@ -39,11 +37,6 @@ small,
 strong,
 .drop svg {
   color: #007766;
-}
-.divider {
-  height: 22px;
-  border-left: 1px solid #ccd8d4;
-  margin: 0 6px;
 }
 main {
   width: min(870px, 91%);
@@ -174,13 +167,6 @@ select {
   margin-left: 8px;
   border: 1px solid #cfdedb;
 }
-.record {
-  width: 100%;
-  border-top: 1px solid #d5e2df;
-  padding: 18px 6px;
-  border-radius: 0;
-  flex-wrap: wrap;
-}
 b {
   overflow-wrap: anywhere;
   min-width: 0;
@@ -188,17 +174,179 @@ b {
 [role="alert"] {
   color: #962916;
 }
-.controls {
-  position: sticky;
-  top: 4px;
-  z-index: 2;
-  padding: 15px;
-  margin-bottom: 12px;
-  box-shadow: 0 6px 25px #11363412;
+
+.shell {
+  padding-left: 252px;
 }
-.controls .row {
-  margin-top: 10px;
-  gap: 4px;
+.shell header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 252px;
+  background: #e9f0ee;
+  z-index: 6;
+}
+aside {
+  position: fixed;
+  inset: 58px auto 0 0;
+  width: 252px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  background: #e9f0ee;
+  z-index: 5;
+  font-size: 14px;
+}
+nav {
+  overflow: auto;
+  flex: 1;
+  margin: 12px 0;
+}
+nav h2 {
+  font-size: 12px;
+  color: #607875;
+  margin: 16px 12px 8px;
+}
+aside button {
+  width: 100%;
+  text-align: left;
+  min-height: 42px;
+}
+aside button:hover,
+.entry[aria-current] {
+  background: #d4e6e1;
+}
+.entry {
+  font-weight: 550;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.entry span {
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+.entry small {
+  letter-spacing: 0;
+}
+.new {
+  background: white;
+  box-shadow: 0 1px 4px #143a3412;
+}
+.menu,
+.shade {
+  display: none;
+}
+.review {
+  margin: 0 auto 80px;
+  padding-top: 10px;
+}
+.title {
+  margin-bottom: 6px;
+  flex-wrap: nowrap;
+}
+.title h1 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.45;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  gap: 5px;
+  padding: 9px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.controls button,
+.tools button {
+  padding: 8px;
+}
+.controls button.primary {
+  padding: 9px;
+  border-radius: 50%;
+}
+.controls span {
+  font-variant-numeric: tabular-nums;
+}
+.controls select {
+  padding: 6px;
+}
+.wave {
+  flex: 1;
+  min-width: 0;
+  margin: 0 10px;
+}
+section.document {
+  padding: 0 22px 22px;
+}
+.tools {
+  position: sticky;
+  top: 57px;
+  background: white;
+  z-index: 2;
+  gap: 1px;
+  padding: 5px 0;
+  border-bottom: 1px solid #e2ebe9;
+  margin-bottom: 10px;
+}
+.tools svg {
+  width: 17px;
+  height: 17px;
+}
+.notice {
+  font-size: 13px;
+  margin: 8px 0;
+}
+.shell > p[role="alert"] {
+  margin: 0 auto;
+  width: 90%;
+}
+@media (max-width: 850px) {
+  .shell {
+    padding: 0;
+  }
+  .shell header {
+    position: static;
+    background: transparent;
+    width: auto;
+    padding: 0 4%;
+    height: 48px;
+  }
+  .menu {
+    display: flex;
+  }
+  aside {
+    display: none;
+    top: 0;
+  }
+  aside.shown {
+    display: flex;
+  }
+  .shade {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: #0b292b55;
+    border-radius: 0;
+    z-index: 4;
+  }
+  .shade:hover {
+    background: #0b292b55;
+  }
+  .review {
+    padding-top: 0;
+  }
 }
 article {
   padding: 16px;
@@ -247,6 +395,23 @@ summary {
   }
   .brand {
     font-size: 19px;
+  }
+  section.controls {
+    padding: 7px;
+    gap: 1px;
+  }
+  .wave {
+    margin: 0 4px;
+  }
+  .controls select {
+    margin: 0;
+    padding: 4px;
+  }
+  section.document {
+    padding: 0 10px 10px;
+  }
+  .tools {
+    top: 53px;
   }
   .controls button {
     padding: 6px;

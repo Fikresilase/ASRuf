@@ -54,4 +54,16 @@ test("review, save and export a speaker turn", async ({ page }) => {
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Word" }).click();
   expect((await download).suggestedFilename()).toBe("demo.wav.docx");
+  await expect(page.getByRole("toolbar").getByLabel("Bold")).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "New transcription" }).click();
+  await expect(page.getByText(/Drop a recording/)).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByLabel("Open sidebar").click();
+  await page.getByText("Sample call", { exact: true }).click();
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await expect(page.locator("aside")).toBeHidden();
+  expect(
+    await page.evaluate(() => document.body.scrollWidth),
+  ).toBeLessThanOrEqual(375);
 });

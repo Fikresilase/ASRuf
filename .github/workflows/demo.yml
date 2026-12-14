@@ -1,0 +1,61 @@
+name: ASRuf
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --frozen --python 3.12 pytest -q
+        working-directory: backend
+      - run: POSTGRES_PASSWORD=test MINIO_PASSWORD=testonly docker compose config -q
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: frontend/out/
+  deploy:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: demo
+    concurrency: asruf-demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - run: test -n "$API_URL"
+        env:
+          API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+      - uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_CLIENT_SECRET }}
+          tags: tag:ci
+      - name: Update Spark
+        env:
+          SSH_KEY: ${{ secrets.SPARK_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SPARK_KNOWN_HOSTS }}
+          HOST: ${{ secrets.SPARK_TARGET }}
+        run: |
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          git archive HEAD backend compose.yaml | ssh "$HOST" 'mkdir -p ~/asruf && cd ~/asruf && test -f .env && tar xf - && docker compose build api model-init && docker compose up -d --no-build --wait'
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy web --project-name=asruf --branch=main

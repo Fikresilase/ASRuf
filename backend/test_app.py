@@ -1,0 +1,65 @@
+import io
+import wave
+
+import api
+import pytest
+from fastapi.testclient import TestClient
+from worker import guard
+
+
+@pytest.mark.parametrize("change", ["Call 123.", "Call 124", "Call", ""])
+def test_cleanup(change):
+    assert guard("Call 123", change) == (change == "Call 123.")
+
+
+def test_bad_upload():
+    client = TestClient(api.app)
+    for name, lang, code in [("a.txt", "am", 415), ("a.wav", "xx", 422)]:
+        response = client.post(
+            "/jobs", files={"file": (name, b"x")}, data={"language": lang}
+        )
+        assert response.status_code == code
+
+
+def test_recording_and_draft():
+    """Run explicitly inside a disposable Compose API with no worker."""
+    import os
+
+    if not os.getenv("ASRUF_INTEGRATION"):
+        pytest.skip("requires Compose")
+    client = TestClient(api.app)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        audio.writeframes(bytes(32000))
+    result = client.post(
+        "/jobs",
+        files={"file": ("test.wav", buffer.getvalue())},
+        data={"language": "am"},
+    )
+    assert result.status_code == 202
+    uid = result.json()["id"]
+    path = f"/jobs/{uid}"
+    try:
+        assert client.get(path).json()["status"] == "Queued"
+        turn = {
+            "start": 0,
+            "speaker": "Speaker 1",
+            "raw": "test",
+            "html": "<p>test</p>",
+        }
+        api.put(f"{uid}/draft-0", [turn])
+        with api.db() as conn:
+            conn.execute("UPDATE jobs SET status='Ready' WHERE id=%s", (uid,))
+        edit = {
+            "version": 0,
+            "turns": [dict(turn, raw="changed", html="<p>edited</p>")],
+        }
+        assert client.put(path, json=edit).json()["version"] == 1
+        assert client.put(path, json=edit).status_code == 409
+        assert client.get(path).json()["turns"] == [dict(turn, html="<p>edited</p>")]
+    finally:
+        with api.db() as conn:
+            conn.execute("DELETE FROM jobs WHERE id=%s", (uid,))
+        for name in ["original", "draft-0", "draft-1"]:
+            api.storage().remove_object(api.BUCKET, f"{uid}/{name}")

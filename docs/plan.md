@@ -1,0 +1,38 @@
+# ASRuf telecom demo
+
+Develop on Windows. Build the static Next.js site with Bun for Cloudflare Pages. Run FastAPI, PostgreSQL, MinIO and one GPU worker on Spark with Compose. Keep the existing Gemma 4 server separate.
+
+## Milestones
+
+1. Validate uploads, the PostgreSQL queue, MinIO drafts and version conflicts locally.
+2. Check each model on Spark with an approved recording. Measure processing time and review speaker changes, names, digits and code switching with a native speaker.
+3. Test playback, timestamp navigation, editing, reloading and Word export for every language, including Arabic direction.
+4. Release through the demo workflow after checking access controls, secrets and storage persistence.
+
+## Run locally
+
+Copy .env.example to .env and set unique database and MinIO passwords. Run `docker compose up -d --build api` for the storage and API stack. From frontend run `bun install --frozen-lockfile` and `bun run dev`. Open http://localhost:3000. The API listens on 127.0.0.1:8108. Without the worker, uploads stay queued.
+
+Run `uv run --frozen pytest` from backend. For the integration test use a disposable Compose project without a worker. Copy test_app.py and worker.py into /app in its API container, then run `docker compose exec -e ASRUF_INTEGRATION=1 api uv run --frozen pytest`.
+
+## Spark
+
+Prepare ~/asruf/.env using .env.example. Set WEB_ORIGIN to the exact Pages origin. Compose builds one worker image. Its model-init container fetches all five ASR checkpoints and Sortformer into the persistent models volume before the GPU worker starts. The worker reads that volume offline. No host-side model service or preinstalled weights are needed. Use [NVIDIA Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) for speaker labels. GEMMA_KEY enables proofreading through the existing /v1/chat/completions endpoint. The worker retains raw text when cleanup fails. Set MINIO_IMAGE to an available ARM64 MinIO image if the default registry tag is unavailable.
+
+The worker currently mixes channels for diarization. Check representative stereo calls before adding direct channel routing. Use speaker numbers until a reviewer assigns identities. Long turns are split at 20 seconds and may cut words. Review against the recording.
+
+For a GPU smoke test, mount a short synthetic mono 16 kHz WAV into the worker. Run `docker compose run --rm --no-deps -v "$PWD/sample.wav:/sample.wav:ro" worker python check_models.py /sample.wav` after model-init completes. The script prints counts only. This checks runtime compatibility. Accuracy still needs a separate review in each language.
+
+| Language | Source | Notes |
+|---|---|---|
+| Amharic | [SaarAI](https://huggingface.co/SaarAI/Amharic-ASR-v3) | CC BY 4.0, bundled KenLM |
+| Arabic | [Cohere Labs](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | Apache 2.0 |
+| Afaan Oromo | [Addis AI](https://huggingface.co/addisai/addis-scribe-oromo-streaming) | OpenMDW 1.1, NeMo |
+| Tigrinya | [Ethio-ASR](https://huggingface.co/badrex/Ethio-ASR-multilingual-600M) | CC BY 4.0 |
+| Somali | [Ogaal Labs](https://huggingface.co/Ogaal-Labs/Ogaal-CTC) | Apache 2.0, baseline CTC decoding |
+
+## Delivery
+
+Use synthetic or authorized demo calls only. Demo login is a browser flag. Every visitor with API access can read and edit every call. Keep the service private. Protect both the Pages site and API with access controls before exposing them. Configure a private tunnel to loopback port 8108 and test browser access from the Pages origin.
+
+GitHub Actions checks pushes and pull requests. Manual deployment from main uses the demo environment. Configure a repository variable NEXT_PUBLIC_API_URL (HTTPS origin without trailing slash), an existing asruf Pages project and environment secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, TS_CLIENT_ID, TS_CLIENT_SECRET, SPARK_TARGET, SPARK_KEY and SPARK_KNOWN_HOSTS. Restrict the CI Tailscale identity to Spark SSH. Use a dedicated deployment key. Run the workflow manually and check the worker logs and a complete call before presenting.

@@ -1,0 +1,57 @@
+import { test, expect } from "@playwright/test";
+
+test("review, save and export a speaker turn", async ({ page }) => {
+  const job = {
+    id: "sample",
+    name: "demo.wav",
+    language: "am",
+    status: "Ready",
+    version: 0,
+    turns: [
+      { start: 0, speaker: "Speaker 1", raw: "Hello", html: "<p>Hello</p>" },
+    ],
+  };
+  await page.route("**/jobs", (route) => route.fulfill({ json: [job] }));
+  await page.route("**/jobs/sample", (route) => {
+    if (route.request().method() === "PUT") {
+      job.turns = route.request().postDataJSON().turns;
+      job.version++;
+    }
+    return route.fulfill({ json: job });
+  });
+  const audio = Buffer.alloc(44 + 32000);
+  audio.write("RIFF");
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write("WAVEfmt ", 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(8000, 24);
+  audio.writeUInt32LE(16000, 28);
+  audio.writeUInt16LE(2, 32);
+  audio.writeUInt16LE(16, 34);
+  audio.write("data", 36);
+  audio.writeUInt32LE(32000, 40);
+  await page.route("**/jobs/sample/audio", (route) =>
+    route.fulfill({
+      contentType: "audio/wav",
+      body: audio,
+      headers: { "Access-Control-Allow-Origin": "*" },
+    }),
+  );
+  await page.goto("/");
+  await page.getByText("Continue as demo transcriber").click();
+  await page.getByText("demo.wav").click();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  page.once("dialog", (dialog) => dialog.accept("Agent"));
+  await page.getByText("Speaker 1").click();
+  const editor = page.locator(".tiptap");
+  await editor.fill("Reviewed");
+  await expect.poll(() => job.turns[0]?.html).toContain("Reviewed");
+  expect(job.turns[0]?.speaker).toBe("Agent");
+  expect(job.turns[0]?.html).toContain("Reviewed");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Word" }).click();
+  expect((await download).suggestedFilename()).toBe("demo.wav.docx");
+});

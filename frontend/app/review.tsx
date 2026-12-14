@@ -1,0 +1,285 @@
+import { useEffect, useRef, useState } from "react";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import WaveSurfer from "wavesurfer.js";
+import {
+  ArrowLeft,
+  Play,
+  Pause,
+  Bold,
+  Italic,
+  Underline,
+  List,
+  Download,
+} from "lucide-react";
+import { api, request, type Job, type Turn } from "./api";
+
+function Text({
+  turn,
+  focus,
+  edit,
+}: {
+  turn: Turn;
+  focus: (e: Editor) => void;
+  edit: (html: string) => void;
+}) {
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [StarterKit.configure({ link: false })],
+    content: turn.html,
+    onFocus: ({ editor }) => focus(editor),
+    onUpdate: ({ editor }) => edit(editor.getHTML()),
+  });
+  return <EditorContent editor={editor} />;
+}
+const stamp = (s: number) =>
+  Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+
+export default function Review({ job, back }: { job: Job; back: () => void }) {
+  const [turns, set] = useState(job.turns),
+    [editor, focus] = useState<Editor>(),
+    [saved, status] = useState("Saved");
+  const [playing, play] = useState(false),
+    [time, tick] = useState(0),
+    [failed, fail] = useState(false);
+  const container = useRef<HTMLDivElement>(null),
+    wave = useRef<WaveSurfer | null>(null);
+  const current = useRef(turns),
+    persisted = useRef(turns),
+    version = useRef(job.version),
+    saving = useRef(false);
+  useEffect(() => {
+    const player = WaveSurfer.create({
+      container: container.current!,
+      height: 52,
+      barWidth: 2,
+      barGap: 2,
+      waveColor: "#9eb9b6",
+      progressColor: "#007969",
+      url: api + "/jobs/" + job.id + "/audio",
+    });
+    wave.current = player;
+    player.on("play", () => play(true));
+    player.on("pause", () => play(false));
+    player.on("timeupdate", tick);
+    player.on("error", () => fail(true));
+    function keys(e: KeyboardEvent) {
+      if (e.altKey && e.code === "Space") {
+        e.preventDefault();
+        player.playPause();
+      }
+    }
+    window.addEventListener("keydown", keys);
+    return () => {
+      window.removeEventListener("keydown", keys);
+      player.destroy();
+    };
+  }, [job.id]);
+  async function save() {
+    if (saving.current) return;
+    saving.current = true;
+    try {
+      while (persisted.current !== current.current) {
+        const snapshot = current.current;
+        const result = await request("/" + job.id, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: version.current, turns: snapshot }),
+        });
+        version.current = result.version;
+        persisted.current = snapshot;
+      }
+      status("Saved");
+    } catch (e) {
+      status(String(e));
+    } finally {
+      saving.current = false;
+    }
+  }
+  useEffect(() => {
+    if (turns === persisted.current) return;
+    const timer = setTimeout(save, 800);
+    function prevent(e: BeforeUnloadEvent) {
+      if (current.current !== persisted.current) e.preventDefault();
+    }
+    window.addEventListener("beforeunload", prevent);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("beforeunload", prevent);
+    };
+  }, [turns]);
+  function change(next: Turn[]) {
+    current.current = next;
+    set(next);
+    status("Saving…");
+  }
+  const active = turns.findLastIndex((t) => t.start <= time);
+  async function download() {
+    const { Document, Paragraph, TextRun, Packer } = await import("docx");
+    const children = turns.flatMap((t) => {
+      const dom = new DOMParser().parseFromString(t.html, "text/html");
+      return [
+        new Paragraph({
+          children: [
+            new TextRun({
+              text: t.speaker + "   " + stamp(t.start),
+              bold: true,
+            }),
+          ],
+        }),
+        ...Array.from(dom.querySelectorAll("p,h1,h2,h3,h4,h5,h6,pre"), (p) => {
+          const walker = dom.createTreeWalker(p, NodeFilter.SHOW_TEXT),
+            runs = [];
+          while (walker.nextNode()) {
+            const node = walker.currentNode,
+              el = node.parentElement!;
+            runs.push(
+              new TextRun({
+                text: node.textContent || "",
+                bold: !!el.closest("strong,b"),
+                italics: !!el.closest("em,i"),
+                underline: el.closest("u") ? {} : undefined,
+              }),
+            );
+          }
+          return new Paragraph({
+            children: runs,
+            bidirectional: job.language === "ar",
+            bullet: p.closest("li") ? { level: 0 } : undefined,
+          });
+        }),
+      ];
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      await Packer.toBlob(new Document({ sections: [{ children }] })),
+    );
+    a.download = job.name + ".docx";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  return (
+    <main className="review">
+      <div className="row">
+        <button disabled={saved !== "Saved"} onClick={back}>
+          <ArrowLeft />
+          Recordings
+        </button>
+        <span className="right">{saved}</span>
+        {saved.startsWith("Error") && <button onClick={save}>Retry</button>}
+        <button className="primary" onClick={download}>
+          <Download />
+          Word
+        </button>
+      </div>
+      <h2>{job.name}</h2>
+      {!job.cleaned && (
+        <p>
+          Gemma cleanup incomplete or unavailable. Check against the recording.
+        </p>
+      )}
+      <section className="controls">
+        <div ref={container} />
+        {failed && <p role="alert">Audio unavailable</p>}
+        <div className="row">
+          <button onClick={() => wave.current?.skip(-5)}>−5s</button>
+          <button
+            aria-label={playing ? "Pause" : "Play"}
+            className="primary"
+            onClick={() => wave.current?.playPause()}
+          >
+            {playing ? <Pause /> : <Play />}
+          </button>
+          <button onClick={() => wave.current?.skip(5)}>+5s</button>
+          <span>{stamp(time)}</span>
+          <select
+            aria-label="Speed"
+            defaultValue="1"
+            onChange={(e) => wave.current?.setPlaybackRate(+e.target.value)}
+          >
+            {[0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => (
+              <option value={n} key={n}>
+                {n}×
+              </option>
+            ))}
+          </select>
+          <button
+            className="right"
+            aria-label="Bold"
+            onClick={() => editor?.chain().focus().toggleBold().run()}
+          >
+            <Bold />
+          </button>
+          <button
+            aria-label="Italic"
+            onClick={() => editor?.chain().focus().toggleItalic().run()}
+          >
+            <Italic />
+          </button>
+          <button
+            aria-label="Underline"
+            onClick={() => editor?.chain().focus().toggleUnderline().run()}
+          >
+            <Underline />
+          </button>
+          <button
+            aria-label="Bullets"
+            onClick={() => editor?.chain().focus().toggleBulletList().run()}
+          >
+            <List />
+          </button>
+        </div>
+      </section>
+      <section>
+        {turns.map((t, i) => (
+          <article key={i} className={active === i ? "active" : ""}>
+            <div className="row">
+              <button
+                onClick={() => {
+                  wave.current?.setTime(t.start);
+                  wave.current?.play();
+                }}
+              >
+                {stamp(t.start)}
+              </button>
+              <button
+                title="Rename speaker"
+                onClick={() => {
+                  const name = prompt(
+                    "Rename this speaker throughout the call",
+                    t.speaker,
+                  )?.trim();
+                  if (name)
+                    change(
+                      turns.map((v) =>
+                        v.speaker === t.speaker ? { ...v, speaker: name } : v,
+                      ),
+                    );
+                }}
+              >
+                {t.speaker}
+              </button>
+            </div>
+            <div dir={job.language === "ar" ? "rtl" : "auto"}>
+              <Text
+                turn={t}
+                focus={focus}
+                edit={(html) =>
+                  change(
+                    current.current.map((v, k) =>
+                      i === k ? { ...v, html } : v,
+                    ),
+                  )
+                }
+              />
+            </div>
+            <details>
+              <summary>Original ASR</summary>
+              {t.raw}
+            </details>
+          </article>
+        ))}
+      </section>
+    </main>
+  );
+}

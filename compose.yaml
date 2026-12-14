@@ -1,0 +1,73 @@
+name: asruf
+x-config: &config
+  PGHOST: postgres
+  PGUSER: asruf
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+  MINIO_ROOT_USER: asruf
+  MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?Set MINIO_PASSWORD}
+services:
+  postgres:
+    restart: unless-stopped
+    image: postgres:17.10-alpine
+    environment:
+      POSTGRES_USER: asruf
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "asruf"]
+      interval: 4s
+      retries: 15
+  minio:
+    restart: unless-stopped
+    image: ${MINIO_IMAGE:-minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: asruf
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    volumes: [objects:/data]
+  api:
+    build: ./backend
+    environment:
+      <<: *config
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+    ports: ["127.0.0.1:${API_PORT:-8108}:8000"]
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+  model-init:
+    image: asruf-worker:local
+    build:
+      context: ./backend
+      dockerfile: worker.Dockerfile
+    command: ["python", "-u", "worker.py", "--download"]
+    environment:
+      HF_HOME: /models
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes: [models:/models]
+  worker:
+    image: asruf-worker:local
+    mem_limit: 14g
+    memswap_limit: 14g
+    pull_policy: never
+    gpus: all
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+      model-init: {condition: service_completed_successfully}
+    environment:
+      <<: *config
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+      GEMMA_URL: ${GEMMA_URL:-http://host.docker.internal:8890/v1}
+      GEMMA_KEY: ${GEMMA_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - models:/models:ro
+volumes:
+  db:
+  objects:
+  models:

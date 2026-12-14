@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import {
   AudioLines,
   ArrowRight,
@@ -13,6 +14,7 @@ import Review from "./review";
 import { request, languages, sample, type Job } from "./api";
 
 export default function Home() {
+  const path = usePathname();
   const [drawer, toggle] = useState(false);
   const [compact, collapse] = useState(false);
   const sidebarLabel = compact ? "Expand sidebar" : "Collapse sidebar";
@@ -31,24 +33,48 @@ export default function Home() {
     [busy, wait] = useState(false),
     [error, warn] = useState("");
   const blocked = dirty || loading || busy;
-  async function navigate(id?: string) {
+  function navigate(id?: string) {
     if (blocked) return;
     track(undefined);
     warn("");
-    fetching(true);
-    try {
-      const next =
-        id === "example" ? sample() : id ? await request("/" + id) : undefined;
-      open(next);
-      select(undefined);
-      toggle(false);
-      window.scrollTo(0, 0);
-    } catch {
-      warn("Could not open the transcript. Please try again.");
-    } finally {
-      fetching(false);
-    }
+    select(undefined);
+    toggle(false);
+    const url = id ? "/t/" + encodeURIComponent(id) : "/";
+    if (location.pathname !== url) history.pushState(null, "", url);
   }
+  useEffect(() => {
+    if (!signed || dirty) return;
+    const id = path.match(/^\/t\/([\w-]+)\/?$/)?.[1];
+    if (id && id === doc?.id) return;
+    track(undefined);
+    toggle(false);
+    warn("");
+    window.scrollTo(0, 0);
+    if (!id || id === "example") {
+      open(id ? sample() : undefined);
+      fetching(false);
+      return;
+    }
+    const controller = new AbortController();
+    fetching(true);
+    open(undefined);
+    request("/" + id, { signal: controller.signal })
+      .then((job: Job) => {
+        if (controller.signal.aborted) return;
+        if (job.status !== "Ready") throw Error();
+        open(job);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          warn(
+            "This transcript is unavailable. Choose another from the sidebar.",
+          );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) fetching(false);
+      });
+    return () => controller.abort();
+  }, [path, signed, dirty]);
   useEffect(() => {
     if (!pending) return;
     const job = rows.find((r) => r.id === pending);
@@ -151,6 +177,7 @@ export default function Home() {
               disabled={blocked}
               onClick={() => {
                 sessionStorage.removeItem("demo");
+                history.replaceState(null, "", "/");
                 open(undefined);
                 track(undefined);
                 login(false);
@@ -235,6 +262,8 @@ export default function Home() {
             Continue as demo transcriber <ArrowRight />
           </button>
         </main>
+      ) : loading ? (
+        <main role="status">Opening transcript…</main>
       ) : doc ? (
         <Review key={doc.id} job={doc} lock={lock} />
       ) : (

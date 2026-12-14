@@ -7,9 +7,7 @@ test("review, save and export a speaker turn", async ({ page }) => {
     language: "am",
     status: "Ready",
     version: 0,
-    turns: [
-      { start: 0, speaker: "Speaker 1", html: "<p>Hello</p>" },
-    ],
+    turns: [{ start: 0, speaker: "Speaker 1", html: "<p>Hello</p>" }],
   };
   await page.route("**/jobs", (route) => route.fulfill({ json: [job] }));
   await page.route("**/jobs/sample", (route) => {
@@ -42,6 +40,13 @@ test("review, save and export a speaker turn", async ({ page }) => {
   await page.goto("/");
   await page.getByText("Continue as demo transcriber").click();
   await page.getByText("demo.wav").click();
+  await expect(page).toHaveURL(/\/t\/sample$/);
+  await page.reload();
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText(/Drop a recording/)).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("toolbar")).toBeVisible();
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept("Agent"));
@@ -68,9 +73,18 @@ test("review, save and export a speaker turn", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByLabel("Open sidebar").click();
   await page.getByText("Sample call", { exact: true }).click();
+  await expect(page).toHaveURL(/\/t\/example$/);
   await expect(page.getByRole("toolbar")).toBeVisible();
   await expect(page.locator("aside")).toBeHidden();
   expect(
     await page.evaluate(() => document.body.scrollWidth),
   ).toBeLessThanOrEqual(375);
+});
+
+test("direct links survive demo login", async ({ page }) => {
+  await page.goto("/t/example");
+  await page.getByText("Continue as demo transcriber").click();
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await page.getByRole("button", { name: "New transcription" }).click();
+  await expect(page).toHaveURL(/\/$/);
 });

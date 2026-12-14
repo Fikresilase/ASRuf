@@ -1,5 +1,14 @@
 name: ASRuf
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [pages, spark]
+        default: pages
 permissions:
   contents: read
 jobs:
@@ -23,21 +32,42 @@ jobs:
         with:
           name: web
           path: frontend/out/
-  deploy:
+  pages:
     needs: check
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.target == 'pages')
+    concurrency: asruf-pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - name: Check Pages configuration
+        id: config
+        env:
+          API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "$TOKEN" || -z "$ACCOUNT" || -z "$API_URL" ]]; then
+            echo "::warning::Deployment skipped. Configure CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and NEXT_PUBLIC_API_URL."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: cloudflare/wrangler-action@v3
+        if: steps.config.outputs.ready == 'true'
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy web --project-name=asruf --branch=main --commit-hash=${{ github.sha }}
+  spark:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'spark' && github.ref == 'refs/heads/main'
     environment: demo
     concurrency: asruf-demo
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: web
-          path: web
-      - run: test -n "$API_URL"
-        env:
-          API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
       - uses: tailscale/github-action@v3
         with:
           oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
@@ -54,8 +84,3 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           git archive HEAD backend compose.yaml | ssh "$HOST" 'mkdir -p ~/asruf && cd ~/asruf && test -f .env && tar xf - && docker compose build api model-init && docker compose up -d --no-build --wait'
-      - uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy web --project-name=asruf --branch=main

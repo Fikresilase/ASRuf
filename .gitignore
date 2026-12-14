@@ -13,4 +13,5 @@ playwright-report/
 .ruff_cache/
 *.wav
 *.mp3
+!frontend/public/example.mp3
 *.safetensors

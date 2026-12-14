@@ -14,6 +14,11 @@ import { request, languages, sample, type Job } from "./api";
 
 export default function Home() {
   const [drawer, toggle] = useState(false);
+  const [compact, collapse] = useState(false);
+  const sidebarLabel = compact ? "Expand sidebar" : "Collapse sidebar";
+  useEffect(() => {
+    collapse(localStorage.getItem("asruf.compact") === "true");
+  }, []);
   const [dirty, lock] = useState(false);
   const [loading, fetching] = useState(false);
   const [pending, track] = useState<string>();
@@ -94,7 +99,7 @@ export default function Home() {
     }
   }
   return (
-    <div className={signed ? "shell" : ""}>
+    <div className={signed ? (compact ? "shell compact" : "shell") : ""}>
       {signed && (
         <>
           {drawer && (
@@ -104,14 +109,16 @@ export default function Home() {
               onClick={() => toggle(false)}
             />
           )}
-          <aside className={drawer ? "shown" : ""}>
+          <aside id="sidebar" className={drawer ? "shown" : ""}>
             <button
               className="new"
+              aria-label="New transcription"
+              title="New transcription"
               disabled={blocked}
               onClick={() => navigate()}
             >
               <SquarePen />
-              New transcription
+              <span>New transcription</span>
             </button>
             <nav aria-label="Transcription history">
               <h2>History</h2>
@@ -139,6 +146,8 @@ export default function Home() {
               </button>
             </nav>
             <button
+              aria-label="Sign out"
+              title="Sign out"
               disabled={blocked}
               onClick={() => {
                 sessionStorage.removeItem("demo");
@@ -152,7 +161,7 @@ export default function Home() {
               }}
             >
               <LogOut />
-              Sign out
+              <span>Sign out</span>
             </button>
           </aside>
         </>
@@ -172,6 +181,21 @@ export default function Home() {
           <AudioLines size={26} />
           ASRuf
         </div>
+        {signed && (
+          <button
+            className="sidebar-toggle"
+            title={sidebarLabel}
+            aria-label={sidebarLabel}
+            aria-controls="sidebar"
+            aria-expanded={!compact}
+            onClick={() => {
+              localStorage.setItem("asruf.compact", String(!compact));
+              collapse(!compact);
+            }}
+          >
+            <PanelLeft />
+          </button>
+        )}
       </header>
       {error && (
         <p role="alert">

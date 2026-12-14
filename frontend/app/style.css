@@ -176,20 +176,22 @@ b {
 }
 
 .shell {
-  padding-left: 252px;
+  --sidebar-width: 252px;
+  padding-left: var(--sidebar-width);
 }
 .shell header {
   position: fixed;
   top: 0;
   left: 0;
-  width: 252px;
+  width: var(--sidebar-width);
+  padding: 0 12px 0 20px;
   background: #e9f0ee;
   z-index: 6;
 }
 aside {
   position: fixed;
   inset: 58px auto 0 0;
-  width: 252px;
+  width: var(--sidebar-width);
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -236,8 +238,37 @@ aside button:hover,
   box-shadow: 0 1px 4px #143a3412;
 }
 .menu,
-.shade {
+.shade,
+.sidebar-toggle {
   display: none;
+}
+aside > button span {
+  color: inherit;
+}
+@media (min-width: 851px) {
+  .sidebar-toggle {
+    display: flex;
+    margin-left: auto;
+  }
+  .compact {
+    --sidebar-width: 66px;
+  }
+  .compact .brand,
+  .compact nav,
+  .compact aside > button span {
+    display: none;
+  }
+  .compact header {
+    padding: 0 12px;
+  }
+  .compact button.sidebar-toggle,
+  .compact aside > button {
+    width: 42px;
+    justify-content: center;
+  }
+  .compact aside > button:last-child {
+    margin-top: auto;
+  }
 }
 .review {
   margin: 0 auto 80px;

@@ -56,8 +56,14 @@ test("review, save and export a speaker turn", async ({ page }) => {
   expect((await download).suggestedFilename()).toBe("demo.wav.docx");
   await expect(page.getByRole("toolbar").getByLabel("Bold")).toBeVisible();
   await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Collapse sidebar").click();
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await expect(page.locator("nav")).toBeHidden();
   await page.getByRole("button", { name: "New transcription" }).click();
   await expect(page.getByText(/Drop a recording/)).toBeVisible();
+  await page.reload();
+  await page.getByLabel("Expand sidebar").click();
+  await expect(page.locator("nav")).toBeVisible();
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByLabel("Open sidebar").click();
   await page.getByText("Sample call", { exact: true }).click();

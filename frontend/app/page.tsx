@@ -23,7 +23,8 @@ export default function Home() {
   }, []);
   const [dirty, lock] = useState(false);
   const [loading, fetching] = useState(false);
-  const [pending, track] = useState<string>();
+  const [preview, setPreview] = useState("");
+  const [uploadId, setUploadId] = useState<string>();
   const [signed, login] = useState(false),
     [rows, list] = useState<Job[]>([]),
     [doc, open] = useState<Job>();
@@ -32,10 +33,19 @@ export default function Home() {
     [lang, language] = useState("am"),
     [busy, wait] = useState(false),
     [error, warn] = useState("");
+  useEffect(() => {
+    if (!file) {
+      setPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
   const blocked = dirty || loading || busy;
   function navigate(id?: string) {
     if (blocked) return;
-    track(undefined);
+    setUploadId(undefined);
     warn("");
     select(undefined);
     toggle(false);
@@ -46,7 +56,11 @@ export default function Home() {
     if (!signed || dirty) return;
     const id = path.match(/^\/t\/([\w-]+)\/?$/)?.[1];
     if (id && id === doc?.id) return;
-    track(undefined);
+    if (uploadId && uploadId !== id) {
+      setUploadId(undefined);
+      select(undefined);
+    }
+    if (id) select(undefined);
     toggle(false);
     warn("");
     window.scrollTo(0, 0);
@@ -61,7 +75,7 @@ export default function Home() {
     request("/" + id, { signal: controller.signal })
       .then((job: Job) => {
         if (controller.signal.aborted) return;
-        if (job.status !== "Ready") throw Error();
+
         open(job);
       })
       .catch(() => {
@@ -76,14 +90,28 @@ export default function Home() {
     return () => controller.abort();
   }, [path, signed, dirty]);
   useEffect(() => {
-    if (!pending) return;
-    const job = rows.find((r) => r.id === pending);
-    if (job?.status === "Ready") void navigate(pending);
-    if (job?.status === "Failed") {
-      track(undefined);
-      warn("Transcription failed. Try another recording.");
-    }
-  }, [rows, pending, busy]);
+    if (!doc || doc.status === "Ready" || doc.status === "Failed") return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      request("/" + doc.id, { signal: controller.signal })
+        .then((job) => {
+          if (!controller.signal.aborted) {
+            open(job);
+            warn("");
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            warn("Connection lost. Retrying…");
+            open({ ...doc });
+          }
+        });
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [doc]);
   useEffect(() => login(sessionStorage.getItem("demo") === "yes"), []);
   useEffect(() => {
     if (!signed) return;
@@ -111,13 +139,15 @@ export default function Home() {
     const data = new FormData();
     data.append("file", file);
     data.append("language", lang);
+    window.scrollTo(0, 0);
     wait(true);
     warn("");
     try {
       const row = await request("", { method: "POST", body: data });
       list((old) => [row, ...old.filter((r) => r.id !== row.id)]);
-      track(row.id);
-      select(undefined);
+      setUploadId(row.id);
+      open(row);
+      history.pushState(null, "", "/t/" + row.id);
     } catch (e) {
       warn(String(e));
     } finally {
@@ -154,7 +184,7 @@ export default function Home() {
                   key={r.id}
                   title={r.name}
                   aria-current={doc?.id === r.id ? "page" : undefined}
-                  disabled={blocked || r.status !== "Ready"}
+                  disabled={blocked}
                   onClick={() => navigate(r.id)}
                 >
                   <span>{r.name}</span>
@@ -179,7 +209,7 @@ export default function Home() {
                 sessionStorage.removeItem("demo");
                 history.replaceState(null, "", "/");
                 open(undefined);
-                track(undefined);
+                setUploadId(undefined);
                 login(false);
                 list([]);
                 toggle(false);
@@ -264,66 +294,70 @@ export default function Home() {
         </main>
       ) : loading ? (
         <main role="status">Opening transcript…</main>
-      ) : doc ? (
-        <Review key={doc.id} job={doc} lock={lock} />
+      ) : doc || busy ? (
+        <Review
+          key={busy || uploadId === doc?.id ? preview : doc?.id}
+          job={doc}
+          lock={lock}
+          upload={busy || uploadId === doc?.id ? preview : undefined}
+          filename={file?.name}
+        />
       ) : (
         <main>
           <h1>New transcription</h1>
-          {pending ? (
-            <section role="status">
-              <FileAudio />
-              <h2>{rows.find((r) => r.id === pending)?.name}</h2>
-              <p>{rows.find((r) => r.id === pending)?.status}�</p>
-            </section>
-          ) : (
-            <section>
-              <label
-                className="drop"
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  select(e.dataTransfer.files[0]);
-                }}
-              >
-                <input
-                  key={file?.name}
-                  type="file"
-                  accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.opus"
-                  onChange={(e) => select(e.target.files?.[0])}
-                />
-                {file ? <FileAudio /> : <UploadCloud />}
-                <b>{file?.name || "Drop a recording here or browse files"}</b>
-                <span>
-                  {file
-                    ? "Choose another file"
-                    : "WAV, MP3, M4A, OGG, FLAC, AAC or OPUS · Up to 90 MB"}
-                </span>
+          <section>
+            <label
+              className="drop"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                select(e.dataTransfer.files[0]);
+              }}
+            >
+              <input
+                key={file?.name}
+                type="file"
+                accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.opus"
+                onChange={(e) => select(e.target.files?.[0])}
+              />
+              {file ? <FileAudio /> : <UploadCloud />}
+              <b>{file?.name || "Drop a recording here or browse files"}</b>
+              <span>
+                {file
+                  ? "Choose another file"
+                  : "WAV, MP3, M4A, OGG, FLAC, AAC or OPUS · Up to 90 MB"}
+              </span>
+            </label>
+            {preview && (
+              <audio
+                key={preview}
+                aria-label="Preview recording"
+                controls
+                preload="metadata"
+                src={preview}
+              />
+            )}
+            <div className="row">
+              <label>
+                Spoken language{" "}
+                <select value={lang} onChange={(e) => language(e.target.value)}>
+                  {Object.entries(languages).map(([id, l]) => (
+                    <option key={id} value={id}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
               </label>
-              <div className="row">
-                <label>
-                  Spoken language{" "}
-                  <select
-                    value={lang}
-                    onChange={(e) => language(e.target.value)}
-                  >
-                    {Object.entries(languages).map(([id, l]) => (
-                      <option key={id} value={id}>
-                        {l}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  className="primary right"
-                  disabled={!file || busy || !online}
-                  onClick={submit}
-                >
-                  {busy ? "Uploading…" : "Transcribe"}
-                  <ArrowRight />
-                </button>
-              </div>
-            </section>
-          )}
+              <button
+                className="primary right"
+                disabled={!file || !preview || busy || !online}
+                onClick={submit}
+              >
+                {busy ? "Uploading…" : "Transcribe"}
+                <ArrowRight />
+              </button>
+            </div>
+          </section>
           {online === false && (
             <p role="status">
               The private transcription server is offline. You can still review

@@ -88,3 +88,46 @@ test("direct links survive demo login", async ({ page }) => {
   await page.getByRole("button", { name: "New transcription" }).click();
   await expect(page).toHaveURL(/\/$/);
 });
+test("preview, submit and keep the player while the document loads", async ({
+  page,
+}) => {
+  const job = {
+    id: "fresh",
+    name: "example.mp3",
+    language: "ar",
+    status: "Queued",
+    version: 0,
+    cleaned: true,
+  };
+  await page.route("**/jobs", (route) =>
+    route.fulfill({ json: route.request().method() === "POST" ? job : [] }),
+  );
+  let ready = false;
+  await page.route("**/jobs/fresh", (route) =>
+    route.fulfill({
+      json: ready
+        ? {
+            ...job,
+            status: "Ready",
+            turns: [{ speaker: "Agent", start: 0, html: "<p>Done</p>" }],
+          }
+        : { ...job, status: "Transcribing" },
+    }),
+  );
+  await page.goto("/");
+  await page.getByText("Continue as demo transcriber").click();
+  await page.locator("input[type=file]").setInputFiles("public/example.mp3");
+  const preview = page.getByLabel("Preview recording");
+  await preview.evaluate((a: HTMLAudioElement) => a.play());
+  await page.getByLabel("Spoken language").selectOption("ar");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(page).toHaveURL(/t\/fresh$/);
+  await expect(page.getByLabel("Pause", { exact: true })).toBeVisible();
+  await expect(page.locator(".processing")).toContainText("Transcribing");
+  await page.getByLabel("Pause", { exact: true }).click();
+  await page.getByLabel("Speed").selectOption("1.5");
+  ready = true;
+  await expect(page.locator(".tiptap")).toHaveText("Done");
+  await expect(page.getByLabel("Speed")).toHaveValue("1.5");
+  await expect(page.locator(".processing")).toHaveCount(0);
+});

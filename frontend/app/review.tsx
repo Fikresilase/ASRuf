@@ -36,24 +36,31 @@ const stamp = (s: number) =>
 
 export default function Review({
   job,
+  upload,
+  filename,
   lock,
 }: {
-  job: Job;
+  job?: Job;
+  upload?: string;
+  filename?: string;
   lock: (dirty: boolean) => void;
 }) {
-  const [turns, set] = useState(job.turns),
-    [editor, focus] = useState<Editor>(),
-    [saved, status] = useState("Saved");
+  const ready = job?.status === "Ready";
+  const stage = job?.status ?? "Uploading";
+  const source =
+    upload ||
+    (job?.id === "example"
+      ? "/example.mp3"
+      : job && !["Queued", "Preparing audio", "Failed"].includes(stage)
+        ? api + "/jobs/" + job.id + "/audio"
+        : "");
   const [playing, play] = useState(false),
     [time, tick] = useState(0),
     [failed, fail] = useState(false);
   const container = useRef<HTMLDivElement>(null),
     wave = useRef<WaveSurfer | null>(null);
-  const current = useRef(turns),
-    persisted = useRef(turns),
-    version = useRef(job.version),
-    saving = useRef(false);
   useEffect(() => {
+    if (!source) return;
     const player = WaveSurfer.create({
       container: container.current!,
       height: 34,
@@ -61,11 +68,12 @@ export default function Review({
       barGap: 2,
       waveColor: "#9eb9b6",
       progressColor: "#007969",
-      url:
-        job.id === "example"
-          ? "/example.mp3"
-          : api + "/jobs/" + job.id + "/audio",
+      url: source,
     });
+    if (upload)
+      player.once("ready", () => {
+        player.play().catch(() => play(false));
+      });
     wave.current = player;
     player.on("play", () => play(true));
     player.on("pause", () => play(false));
@@ -82,7 +90,91 @@ export default function Review({
       window.removeEventListener("keydown", keys);
       player.destroy();
     };
-  }, [job.id]);
+  }, [source, upload]);
+  const name = job?.name ?? filename;
+  return (
+    <main className="review">
+      <div className="row title">
+        <h1 title={name}>{name}</h1>
+      </div>
+      {source && (
+        <>
+          {" "}
+          {failed && <p role="alert">Audio unavailable</p>}
+          <section className="controls">
+            <button onClick={() => wave.current?.skip(-5)}>−5s</button>
+            <button
+              aria-label={playing ? "Pause" : "Play"}
+              className="primary"
+              onClick={() => wave.current?.playPause()}
+            >
+              {playing ? <Pause /> : <Play />}
+            </button>
+            <button onClick={() => wave.current?.skip(5)}>+5s</button>
+            <span>{stamp(time)}</span>
+            <div className="wave" ref={container} />
+            <select
+              aria-label="Speed"
+              defaultValue="1"
+              onChange={(e) => wave.current?.setPlaybackRate(+e.target.value)}
+            >
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => (
+                <option value={n} key={n}>
+                  {n}×
+                </option>
+              ))}
+            </select>
+          </section>
+        </>
+      )}
+      {ready && job ? (
+        <DocumentEditor job={job} lock={lock} wave={wave} time={time} />
+      ) : (
+        <section className="document processing" role="status">
+          {stage === "Failed" ? (
+            <p role="alert">
+              Transcription failed. Start a new transcription to try again.
+            </p>
+          ) : (
+            <>
+              <div className="progress-label">
+                <span aria-hidden="true" />
+                {stage}…
+              </div>
+              <div aria-hidden="true" className="skeleton">
+                {[0, 1, 2].map((i) => (
+                  <div key={i}>
+                    <i />
+                    <i />
+                    <i />
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}
+function DocumentEditor({
+  job,
+  lock,
+  wave,
+  time,
+}: {
+  job: Job;
+  lock: (dirty: boolean) => void;
+  wave: React.RefObject<WaveSurfer | null>;
+  time: number;
+}) {
+  const [turns, set] = useState(job.turns),
+    [editor, focus] = useState<Editor>(),
+    [saved, status] = useState("Saved");
+  const current = useRef(turns),
+    persisted = useRef(turns),
+    version = useRef(job.version),
+    saving = useRef(false);
   async function save() {
     if (saving.current) return;
     saving.current = true;
@@ -173,49 +265,22 @@ export default function Review({
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
   return (
-    <main className="review">
-      <div className="row title">
-        <h1 title={job.name}>{job.name}</h1>
-        <button
-          className="right"
-          aria-label="Download as Word"
-          title="Download as Word"
-          onClick={download}
-        >
-          <Download />
-        </button>
-      </div>
-      {saved !== "Saved" && saved !== "Saving�" && (
+    <>
+      <button
+        className="export"
+        aria-label="Download as Word"
+        title="Download as Word"
+        onClick={download}
+      >
+        <Download />
+      </button>
+
+      {saved !== "Saved" && saved !== "Saving…" && (
         <p role="alert">
           {saved}
           <button onClick={save}>Retry</button>
         </p>
       )}
-      {failed && <p role="alert">Audio unavailable</p>}
-      <section className="controls">
-        <button onClick={() => wave.current?.skip(-5)}>−5s</button>
-        <button
-          aria-label={playing ? "Pause" : "Play"}
-          className="primary"
-          onClick={() => wave.current?.playPause()}
-        >
-          {playing ? <Pause /> : <Play />}
-        </button>
-        <button onClick={() => wave.current?.skip(5)}>+5s</button>
-        <span>{stamp(time)}</span>
-        <div className="wave" ref={container} />
-        <select
-          aria-label="Speed"
-          defaultValue="1"
-          onChange={(e) => wave.current?.setPlaybackRate(+e.target.value)}
-        >
-          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => (
-            <option value={n} key={n}>
-              {n}×
-            </option>
-          ))}
-        </select>
-      </section>
       <section className="document">
         <div
           className="row tools"
@@ -302,6 +367,6 @@ export default function Review({
           </article>
         ))}
       </section>
-    </main>
+    </>
   );
 }

@@ -20,6 +20,14 @@ jobs:
       - run: uv run --frozen --python 3.12 pytest -q
         working-directory: backend
       - run: POSTGRES_PASSWORD=test MINIO_PASSWORD=testonly docker compose config -q
+      - name: Package Spark release
+        if: github.ref == 'refs/heads/main'
+        run: git archive -o spark.tar HEAD backend compose.yaml
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: spark
+          path: spark.tar
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:

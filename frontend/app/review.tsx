@@ -128,7 +128,7 @@ export default function Review({
         </>
       )}
       {ready && job ? (
-        <DocumentEditor job={job} lock={lock} wave={wave} time={time} />
+        <Translations job={job} lock={lock} wave={wave} time={time} />
       ) : (
         <section className="document processing" role="status">
           {stage === "Failed" ? (
@@ -157,17 +157,104 @@ export default function Review({
     </main>
   );
 }
+type EditorProps = {
+  job: Job;
+  lock: (dirty: boolean) => void;
+  wave: React.RefObject<WaveSurfer | null>;
+  time: number;
+};
+
+type View = "original" | "en" | "am";
+
+function Translations(props: EditorProps) {
+  const [original, update] = useState(props.job);
+  const [view, select] = useState<View>("original");
+  const [translated, show] = useState<Job & { refined?: boolean }>();
+  const [error, warn] = useState("");
+  const [attempt, retry] = useState(0);
+  const [dirty, editing] = useState(false);
+  const sample = original.id === "example";
+  const same = view === "original" || view === original.language;
+  const path = "/" + original.id;
+  const endpoint = same ? path : path + "/translations/" + view + "?source=" + original.version;
+  useEffect(() => {
+    if (same) return;
+    if (sample) {
+      const lines = [
+        "ሰላም። ይህ የድጋፍ ማዕከል ነው። ዛሬ ስለ ስልክዎ እንዴት ልርዳዎት?",
+        "ስልኬ ዛሬ ጠዋት መሥራት አቆመ። ቁጥሬ አምስት አራት ሦስት ሁለት አንድ ነው።",
+      ];
+      const turns = JSON.parse(sessionStorage.getItem(endpoint) || "null") ??
+        original.turns.map((turn, i) => ({ ...turn, html: "<p>" + lines[i] + "</p>" }));
+      show({ ...original, language: "am", turns });
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load(restart = false) {
+      try {
+        const result = await request(endpoint + (restart ? "&retry=true" : ""), {
+          method: "POST", signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (result.status === "Failed") throw Error("Translation failed.");
+        if (result.status !== "Ready") {
+          timer = setTimeout(load, 2000);
+          return;
+        }
+        show({ ...original, ...result, language: view, name: original.name + "-" + view });
+      } catch (e) {
+        if (!controller.signal.aborted) warn(String(e));
+      }
+    }
+    load(attempt > 0);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [endpoint, attempt, same, sample, original, view]);
+
+  const job = same ? original : translated;
+  return (
+    <>
+      <div className="languages" role="group" aria-label="Document language">
+        {(["original", "en", "am"] as const).map((lang) => (
+          <button key={lang} disabled={dirty} aria-pressed={view === lang}
+            onClick={() => {
+              if (view === lang) return;
+              warn("");
+              show(undefined);
+              retry(0);
+              select(lang);
+            }}>
+            {{ original: "Original", en: "English", am: "Amharic" }[lang]}
+          </button>
+        ))}
+      </div>
+      {job ? (
+        <>
+          {!same && translated?.refined === false && (
+            <p role="status">Some passages use the NLLB draft. Gemma could not refine them.</p>
+          )}
+          <DocumentEditor {...props} key={same ? path : endpoint} job={job}
+            endpoint={endpoint} onSaved={(next) => { if (same) update(next); }}
+            lock={(value) => { editing(value); props.lock(value); }} />
+        </>
+      ) : (
+        <section className="document processing" role="status">
+          {error ? <div>{error}<button onClick={() => { warn(""); retry(attempt + 1); }}>Retry</button></div> :
+            <div className="progress-label"><span aria-hidden="true" />Translating into {view === "am" ? "Amharic" : "English"}…</div>}
+        </section>
+      )}
+    </>
+  );
+}
+
 function DocumentEditor({
   job,
   lock,
   wave,
   time,
-}: {
-  job: Job;
-  lock: (dirty: boolean) => void;
-  wave: React.RefObject<WaveSurfer | null>;
-  time: number;
-}) {
+  endpoint,
+  onSaved,
+}: EditorProps & { endpoint: string; onSaved: (job: Job) => void }) {
   const [turns, set] = useState(job.turns),
     [editor, focus] = useState<Editor>(),
     [saved, status] = useState("Saved");
@@ -185,11 +272,12 @@ function DocumentEditor({
       while (persisted.current !== current.current) {
         const snapshot = current.current;
         if (job.id === "example") {
-          sessionStorage.setItem("example", JSON.stringify(snapshot));
+          sessionStorage.setItem(endpoint === "/example" ? "example" : endpoint, JSON.stringify(snapshot));
+          version.current++;
           persisted.current = snapshot;
           continue;
         }
-        const result = await request("/" + job.id, {
+        const result = await request(endpoint, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ version: version.current, turns: snapshot }),
@@ -197,6 +285,7 @@ function DocumentEditor({
         version.current = result.version;
         persisted.current = snapshot;
       }
+      onSaved({ ...job, version: version.current, turns: persisted.current });
       status("Saved");
       lock(false);
     } catch (e) {
@@ -218,6 +307,7 @@ function DocumentEditor({
     };
   }, [turns]);
   function change(next: Turn[]) {
+    lock(true);
     current.current = next;
     set(next);
     status("Saving…");

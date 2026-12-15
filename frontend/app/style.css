@@ -558,3 +558,23 @@ section.processing {
   border-color: #008472;
 }
 .rename button.primary { padding: 11px 18px; }
+
+.languages {
+  display: flex;
+  width: fit-content;
+  margin: 12px auto;
+  padding: 4px;
+  border-radius: 12px;
+  background: #e3eeeb;
+}
+.languages button {
+  padding: 8px clamp(10px, 2vw, 18px);
+  font-size: 14px;
+  color: #486563;
+}
+.languages button[aria-pressed="true"] {
+  background: white;
+  color: #006d5d;
+  box-shadow: 0 1px 4px #143a341a;
+}
+.languages button:disabled { cursor: progress; }

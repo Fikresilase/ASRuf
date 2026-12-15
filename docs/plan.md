@@ -36,3 +36,9 @@ For a GPU smoke test, mount a short synthetic mono 16 kHz WAV into the worker. R
 Use synthetic or authorized demo calls only. Demo login is a browser flag. Every visitor with API access can read and edit every call. Keep the service private. Protect both the Pages site and API with access controls before exposing them. Configure a private tunnel to loopback port 8108 and test browser access from the Pages origin.
 
 GitHub Actions checks pushes and pull requests. Manual deployment from main uses the demo environment. Configure a repository variable NEXT_PUBLIC_API_URL (HTTPS origin without trailing slash), an existing asruf Pages project and environment secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, TS_CLIENT_ID, TS_CLIENT_SECRET, SPARK_TARGET, SPARK_KEY and SPARK_KNOWN_HOSTS. Restrict the CI Tailscale identity to Spark SSH. Use a dedicated deployment key. Run the workflow manually and check the worker logs and a complete call before presenting.
+
+## Translation demo
+
+Use [NLLB-200 distilled 600M](https://huggingface.co/facebook/nllb-200-distilled-600M) only for noncommercial evaluation under CC BY-NC 4.0. Obtain appropriate rights or replace the model before commercial use. The translator shares the GPU image and persistent model cache with ASR. Each target is generated on demand for a saved source version. Editing the source starts a fresh translation on the next request. Previous edits remain in MinIO under the old source version. The scripted example uses a fixed Amharic translation.
+
+For private deployment without GitHub access to the Spark network, run `./deploy-spark.ps1 -RunId <successful-main-push-id>` from the matching checkout. The script downloads the GitHub Actions spark artifact and applies it through SSH. The hosted Spark workflow requires the Tailscale and SSH secrets.

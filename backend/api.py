@@ -1,7 +1,7 @@
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Form, HTTPException, UploadFile
@@ -18,6 +18,10 @@ async def lifespan(app):
             id uuid PRIMARY KEY, name text NOT NULL, language text NOT NULL,
             status text DEFAULT 'Queued', created timestamptz DEFAULT now(),
             version int DEFAULT 0, cleaned boolean DEFAULT false)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS translations (
+            job uuid REFERENCES jobs(id) ON DELETE CASCADE, source int, target text,
+            status text DEFAULT 'Queued', version int DEFAULT 0, refined boolean DEFAULT false,
+            created timestamptz DEFAULT now(), PRIMARY KEY(job,source,target))""")
     client = storage()
     if not client.bucket_exists(BUCKET):
         client.make_bucket(BUCKET)
@@ -113,13 +117,57 @@ def save(uid: UUID, draft: Draft):
         if not row:
             raise HTTPException(409, "Draft has changed in another window.")
         previous = get(f"{uid}/draft-{draft.version}")
-        if len(previous) != len(draft.turns):
-            raise HTTPException(422, "Missing turns.")
-        for turn, edit in zip(previous, draft.turns):
-            if not isinstance(edit.get("speaker"), str) or not isinstance(
-                edit.get("html"), str
-            ):
-                raise HTTPException(422, "Invalid edit.")
-            turn.update(speaker=edit["speaker"][:80], html=edit["html"])
+        apply_edits(previous, draft.turns)
         put(f"{uid}/draft-{row['version']}", previous)
+        return row
+
+
+def apply_edits(previous, edits):
+    if len(previous) != len(edits):
+        raise HTTPException(422, "Missing turns.")
+    for turn, edit in zip(previous, edits):
+        if not isinstance(edit.get("speaker"), str) or not isinstance(
+            edit.get("html"), str
+        ):
+            raise HTTPException(422, "Invalid edit.")
+        turn.update(speaker=edit["speaker"][:80], html=edit["html"])
+
+
+Target = Literal["am", "en"]
+
+
+@app.post("/jobs/{uid}/translations/{target}")
+def translation(uid: UUID, target: Target, source: int, retry: bool = False):
+    with db() as conn:
+        job = conn.execute("SELECT * FROM jobs WHERE id=%s", (uid,)).fetchone()
+        if not job or job["status"] != "Ready" or job["version"] != source:
+            raise HTTPException(409, "Original changed. Reload the transcript.")
+        if job["language"] == target:
+            return document(uid)
+        key = (uid, source, target)
+        conn.execute("""INSERT INTO translations(job,source,target) VALUES (%s,%s,%s)
+            ON CONFLICT DO NOTHING""", key)
+        if retry:
+            conn.execute("""UPDATE translations SET status='Queued'
+                WHERE job=%s AND source=%s AND target=%s AND status='Failed'""", key)
+        row = conn.execute("""SELECT status,version,refined FROM translations
+            WHERE job=%s AND source=%s AND target=%s""", key).fetchone()
+    if row["status"] == "Ready":
+        row["turns"] = get(f"{uid}/translations/{source}/{target}/{row['version']}")
+    return row
+
+
+@app.put("/jobs/{uid}/translations/{target}")
+def save_translation(uid: UUID, target: Target, source: int, draft: Draft):
+    with db() as conn:
+        row = conn.execute("""UPDATE translations SET version=version+1
+            WHERE job=%s AND source=%s AND target=%s AND version=%s AND status='Ready'
+            AND EXISTS (SELECT 1 FROM jobs WHERE id=%s AND version=%s)
+            RETURNING version""", (uid, source, target, draft.version, uid, source)).fetchone()
+        if not row:
+            raise HTTPException(409, "Original or translation changed. Reload the transcript.")
+        prefix = f"{uid}/translations/{source}/{target}"
+        previous = get(f"{prefix}/{draft.version}")
+        apply_edits(previous, draft.turns)
+        put(f"{prefix}/{row['version']}", previous)
         return row

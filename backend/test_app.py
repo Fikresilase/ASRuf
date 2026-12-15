@@ -66,3 +66,18 @@ def test_recording_and_draft():
             conn.execute("DELETE FROM jobs WHERE id=%s", (uid,))
         for name in ["original", "draft-0", "draft-1"]:
             api.storage().remove_object(api.BUCKET, f"{uid}/{name}")
+
+
+def test_translation_order_and_limits():
+    from translation import validate, chunks
+
+    batch = [{"id": 3}, {"id": 4}]
+    out = [{"id": 4, "text": "second"}, {"id": 3, "text": "first"}]
+    assert validate(batch, out) == ["first", "second"]
+    for invalid in [out[:1], [out[0], out[0]], [{"id": 3, "text": ""}, out[0]]]:
+        with pytest.raises((ValueError, KeyError)):
+            validate(batch, invalid)
+    text = "word. " * 240 + "x" * 920
+    parts = list(chunks(text, type('Tokenizer', (), {'encode': staticmethod(list)})))
+    assert all(len(part) <= 400 for part in parts)
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")

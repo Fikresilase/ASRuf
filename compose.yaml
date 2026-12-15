@@ -48,6 +48,32 @@ services:
       HF_HOME: /models
       HF_TOKEN: ${HF_TOKEN:-}
     volumes: [models:/models]
+  translation-init:
+    image: asruf-worker:local
+    pull_policy: never
+    command: ["python", "-u", "translation.py", "--download"]
+    environment:
+      HF_HOME: /models
+    volumes: [models:/models]
+  translator:
+    image: asruf-worker:local
+    pull_policy: never
+    command: ["python", "-u", "translation.py"]
+    mem_limit: 8g
+    memswap_limit: 8g
+    gpus: all
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+      translation-init: {condition: service_completed_successfully}
+    environment: &inference
+      <<: *config
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+      GEMMA_URL: ${GEMMA_URL:-http://host.docker.internal:8890/v1}
+      GEMMA_KEY: ${GEMMA_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [models:/models:ro]
   worker:
     image: asruf-worker:local
     mem_limit: 14g
@@ -58,12 +84,7 @@ services:
     depends_on:
       api: {condition: service_healthy}
       model-init: {condition: service_completed_successfully}
-    environment:
-      <<: *config
-      HF_HOME: /models
-      HF_HUB_OFFLINE: "1"
-      GEMMA_URL: ${GEMMA_URL:-http://host.docker.internal:8890/v1}
-      GEMMA_KEY: ${GEMMA_KEY:-}
+    environment: *inference
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - models:/models:ro

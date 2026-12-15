@@ -8,5 +8,5 @@ RUN printf 'torch\ntorchvision\ntriton\n' > /tmp/provided && uv venv --system-si
     'transformers[audio]>=5.27' 'nemo_toolkit[asr]' torchaudio soundfile pyctcdecode kenlm
 ENV PATH="/srv/.venv/bin:$PATH"
 RUN uv pip install --no-cache --no-deps pyarrow==20.0.0
-COPY store.py worker.py check_models.py ./
+COPY store.py worker.py check_models.py translation.py ./
 CMD ["python","-u","worker.py"]

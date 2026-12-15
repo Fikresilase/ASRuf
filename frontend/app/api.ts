@@ -1,4 +1,5 @@
-export const api = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8108";
+export const appHost = process.env.NEXT_PUBLIC_APP_HOST;
+export const api = appHost ? "/api" : process.env.NEXT_PUBLIC_API_URL || "http://localhost:8108";
 export const languages = {
   am: "Amharic",
   ar: "Arabic",

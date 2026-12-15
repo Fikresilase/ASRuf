@@ -48,3 +48,13 @@ For private deployment without GitHub access to the Spark network, run `./deploy
 ASRuf uses a database advisory lock to serialize its own heavy inference children. Below 6 GiB available host memory, pending work waits. Above 12 GiB, ASR can prefetch the cached NLLB weights into reclaimable file pages. Child exit releases model allocations before API post-editing. Shared Gemma settings belong to its operator.
 
 [fastText language identification](https://huggingface.co/facebook/fasttext-language-identification) runs on CPU and is cached alongside NLLB. For each segment, script and classifier confidence determine the NLLB source, falling back to the upload language when ambiguous. Existing drafts remain intact.
+
+## Protected demo hostname
+
+The optional Compose profile `tunnel` connects a dedicated Cloudflare Tunnel to `http://gateway:8080`. Only the gateway joins both Docker networks. The gateway serves the Pages build from asruf.pages.dev and forwards /api/jobs requests to FastAPI. No inbound host port is added. Keep the API loopback binding for maintenance.
+
+1. Protect the entire new hostname with a Cloudflare Access self-hosted application and an explicit email allowlist. Every approved user has access to all demo calls.
+2. Configure a dedicated remotely managed tunnel. Require Access JWT verification on the tunnel route for the exact Access team and application audience before enabling it. The gateway header check alone does not verify signatures.
+3. Set COMPOSE_PROFILES=tunnel and ASRUF_TUNNEL_TOKEN in Spark's private ~/asruf/.env. Never commit the token or put it in frontend variables. Deploy the matching CI release. Recreate the gateway after changing its mounted configuration.
+4. Confirm anonymous requests for /api/jobs and / return an Access challenge. Then set the GitHub Actions variable NEXT_PUBLIC_APP_HOST to the hostname alone and run the Pages workflow. The Pages client redirects to the protected host, where audio and uploads use same-origin /api. Remove NEXT_PUBLIC_APP_HOST and redeploy to revert to NEXT_PUBLIC_API_URL.
+

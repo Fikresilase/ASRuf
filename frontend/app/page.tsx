@@ -11,7 +11,7 @@ import {
   Plus,
 } from "lucide-react";
 import Review from "./review";
-import { request, languages, sample, type Job } from "./api";
+import { appHost, request, languages, sample, type Job } from "./api";
 
 export default function Home() {
   const path = usePathname();
@@ -116,7 +116,13 @@ export default function Home() {
       controller.abort();
     };
   }, [doc]);
-  useEffect(() => login(sessionStorage.getItem("demo") === "yes"), []);
+  useEffect(() => {
+    if (appHost && location.hostname !== appHost) {
+      location.replace("https://" + appHost + location.pathname + location.search + location.hash);
+      return;
+    }
+    login(!!appHost || sessionStorage.getItem("demo") === "yes");
+  }, []);
   useEffect(() => {
     if (!signed) return;
     let live = true;
@@ -210,6 +216,10 @@ export default function Home() {
               title="Sign out"
               disabled={blocked}
               onClick={() => {
+                if (appHost) {
+                  location.assign("/cdn-cgi/access/logout");
+                  return;
+                }
                 sessionStorage.removeItem("demo");
                 history.replaceState(null, "", "/");
                 open(undefined);
@@ -365,8 +375,9 @@ export default function Home() {
           </section>
           {online === false && (
             <p role="status">
-              Cannot reach Spark. Check the private connection and allow local
-              network access in your browser. Retrying automatically.
+              {appHost
+                ? "Cannot reach Spark. Retrying automatically. If your session expired, reload to sign in."
+                : "Cannot reach Spark. Check the private connection and allow local network access in your browser. Retrying automatically."}
             </p>
           )}
         </main>

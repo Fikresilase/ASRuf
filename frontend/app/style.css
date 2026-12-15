@@ -455,15 +455,24 @@ main audio {
   position: relative;
 }
 .title h1 {
-  padding-right: 44px;
+  padding-right: 160px;
 }
-.export {
+button.primary.export {
+  font-size: 13px;
+  gap: 7px;
+  padding: 9px 13px;
+  min-height: 36px;
   position: absolute;
   right: 0;
-  top: 4px;
+  top: 10px;
+}
+.export svg { width: 16px; height: 16px; }
+.review article { scroll-margin-top: 130px; }
+@media (max-width: 850px) {
+  button.primary.export { top: 0; }
 }
 .review .title {
-  min-height: 34px;
+  min-height: 36px;
 }
 section.processing {
   min-height: 440px;

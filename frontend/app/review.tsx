@@ -128,7 +128,7 @@ export default function Review({
         </>
       )}
       {ready && job ? (
-        <DocumentEditor job={job} lock={lock} wave={wave} time={time} />
+        <DocumentEditor job={job} lock={lock} wave={wave} time={time} playing={playing} />
       ) : (
         <section className="document processing" role="status">
           {stage === "Failed" ? (
@@ -162,6 +162,7 @@ type EditorProps = {
   lock: (dirty: boolean) => void;
   wave: React.RefObject<WaveSurfer | null>;
   time: number;
+  playing: boolean;
 };
 
 const names = { ...languages, en: "English" };
@@ -169,7 +170,7 @@ const targets = ["am", "en"] as const;
 type Target = typeof targets[number];
 type Translation = { turns: Turn[]; refined: boolean };
 
-function DocumentEditor({ job, lock, wave, time }: EditorProps) {
+function DocumentEditor({ job, lock, wave, time, playing }: EditorProps) {
   const [source, revision] = useState(job.version);
   const [results, receive] = useState<Partial<Record<Target, Translation>>>({});
   const [failed, fail] = useState<Partial<Record<Target, boolean>>>({});
@@ -291,65 +292,57 @@ function DocumentEditor({ job, lock, wave, time }: EditorProps) {
     status("Saving…");
   }
   const active = turns.findLastIndex((t) => t.start <= time);
-  async function download() {
-    const { Document, Paragraph, TextRun, Packer } = await import("docx");
-    const children = turns.flatMap((t, i) => {
-      return [
-        new Paragraph({
-          children: [
-            new TextRun({
-              text: t.speaker + "   " + stamp(t.start),
-              bold: true,
-            }),
-          ],
-        }),
-        ...order.flatMap((lang) => {
-          const html = content(t, i, lang);
-          if (html === undefined) return [];
-          const dom = new DOMParser().parseFromString(html, "text/html");
-          return [new Paragraph({ children: [new TextRun({ text: names[lang], bold: true })] }),
-          ...Array.from(dom.querySelectorAll("p,h1,h2,h3,h4,h5,h6,pre"), (p) => {
-          const walker = dom.createTreeWalker(p, NodeFilter.SHOW_TEXT),
-            runs = [];
-          while (walker.nextNode()) {
-            const node = walker.currentNode,
-              el = node.parentElement!;
-            runs.push(
-              new TextRun({
-                text: node.textContent || "",
-                bold: !!el.closest("strong,b"),
-                italics: !!el.closest("em,i"),
-                underline: el.closest("u") ? {} : undefined,
-              }),
-            );
-          }
-          return new Paragraph({
-            children: runs,
-            bidirectional: lang === "ar",
-            bullet: p.closest("li") ? { level: 0 } : undefined,
-          });
-        })];
-        }),
-      ];
+  const activeTurn = useRef<HTMLElement>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState(false);
+  useEffect(() => {
+    const turn = activeTurn.current;
+    if (!playing || !turn || rename.current?.open) return;
+    // Leave the cursor and selection alone while following playback.
+    const { top, bottom } = turn.getBoundingClientRect();
+    const inset = 124;
+    if (top >= inset && (bottom <= window.innerHeight - 24 || bottom - top > window.innerHeight - inset)) return;
+    turn.scrollIntoView({
+      block: "start",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(
-      await Packer.toBlob(new Document({ sections: [{ children }] })),
-    );
-    a.download = job.name + ".docx";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, [active, playing, results]);
+
+  async function download() {
+    setExporting(true);
+    setExportError(false);
+    try {
+      const { transcriptFile } = await import("./word");
+      const file = await transcriptFile(job.name, wave.current?.getDuration(), turns.map((turn, i) => ({
+        speaker: turn.speaker,
+        timestamp: stamp(turn.start),
+        lines: order.flatMap((lang) => {
+          const html = content(turn, i, lang);
+          return html === undefined ? [] : [{ lang, html }];
+        }),
+      })));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file);
+      a.download = job.name + ".docx";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch {
+      setExportError(true);
+    } finally {
+      setExporting(false);
+    }
   }
   return (
     <>
       <button
-        className="export"
-        aria-label="Download as Word"
+        className="primary export"
+        disabled={exporting}
         title="Download as Word"
         onClick={download}
       >
-        <Download />
+        <Download aria-hidden="true" />{exporting ? "Preparing…" : "Download Word"}
       </button>
+      {exportError && <p role="alert">Could not create the Word file. Please try again.</p>}
 
       {saved !== "Saved" && saved !== "Saving…" && (
         <p role="alert">
@@ -433,7 +426,9 @@ function DocumentEditor({ job, lock, wave, time }: EditorProps) {
           ) : <p className="notice" key={lang} role="status">Translating into {names[lang]}…</p>;
         })}
         {turns.map((t, i) => (
-          <article key={i} className={active === i ? "active" : ""}>
+          <article key={i} ref={active === i ? activeTurn : null}
+            aria-current={active === i ? "time" : undefined}
+            className={active === i ? "active" : ""}>
             <div className="row">
               <button
                 onClick={() => {

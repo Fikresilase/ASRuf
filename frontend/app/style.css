@@ -559,22 +559,29 @@ section.processing {
 }
 .rename button.primary { padding: 11px 18px; }
 
-.languages {
-  display: flex;
-  width: fit-content;
-  margin: 12px auto;
-  padding: 4px;
-  border-radius: 12px;
-  background: #e3eeeb;
+
+article + article { border-top: 1px solid #e4eeeb; }
+.language-line {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  margin: 6px 0;
 }
-.languages button {
-  padding: 8px clamp(10px, 2vw, 18px);
-  font-size: 14px;
-  color: #486563;
+.language-line > span {
+  font-size: 13px;
+  font-weight: 700;
+  color: #536e70;
 }
-.languages button[aria-pressed="true"] {
+.language-line .tiptap { overflow-wrap: anywhere; padding: 3px 6px; }
+.language-line .tiptap p { margin: 0; }
+.language-line .tiptap:focus {
   background: white;
-  color: #006d5d;
-  box-shadow: 0 1px 4px #143a341a;
+  border-radius: 5px;
+  box-shadow: 0 0 0 2px #00847233;
 }
-.languages button:disabled { cursor: progress; }
+@media (max-width: 600px) {
+  .language-line { display: block; margin-top: 12px; }
+  .language-line .tiptap { padding-inline: 0; }
+  .drop ~ .row { flex-wrap: wrap; }
+}

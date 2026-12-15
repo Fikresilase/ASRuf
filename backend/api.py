@@ -81,7 +81,7 @@ def document(uid: UUID):
         raise HTTPException(404, "Recording missing.")
     if row["status"] == "Ready":
         row["turns"] = [
-            {key: turn[key] for key in ("start", "speaker", "html")}
+            {key: turn[key] for key in ("start", "speaker", "html", "translations") if key in turn}
             for turn in get(f"{uid}/draft-{row['version']}")
         ]
     return row
@@ -130,6 +130,14 @@ def apply_edits(previous, edits):
             edit.get("html"), str
         ):
             raise HTTPException(422, "Invalid edit.")
+        translations = edit.get("translations", {})
+        if not isinstance(translations, dict) or any(
+            lang not in ("am", "en") or not isinstance(text, str)
+            for lang, text in translations.items()
+        ):
+            raise HTTPException(422, "Invalid translation.")
+        if translations:
+            turn.setdefault("translations", {}).update(translations)
         turn.update(speaker=edit["speaker"][:80], html=edit["html"])
 
 

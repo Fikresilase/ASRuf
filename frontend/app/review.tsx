@@ -11,21 +11,21 @@ import {
   List,
   Download,
 } from "lucide-react";
-import { api, request, type Job, type Turn } from "./api";
+import { api, languages, request, type Job, type Turn } from "./api";
 
 function Text({
-  turn,
+  html,
   focus,
   edit,
 }: {
-  turn: Turn;
+  html: string;
   focus: (e: Editor) => void;
   edit: (html: string) => void;
 }) {
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [StarterKit.configure({ link: false })],
-    content: turn.html,
+    content: html,
     onFocus: ({ editor }) => focus(editor),
     onUpdate: ({ editor }) => edit(editor.getHTML()),
   });
@@ -128,7 +128,7 @@ export default function Review({
         </>
       )}
       {ready && job ? (
-        <Translations job={job} lock={lock} wave={wave} time={time} />
+        <DocumentEditor job={job} lock={lock} wave={wave} time={time} />
       ) : (
         <section className="document processing" role="status">
           {stage === "Failed" ? (
@@ -164,97 +164,65 @@ type EditorProps = {
   time: number;
 };
 
-type View = "original" | "en" | "am";
+const names = { ...languages, en: "English" };
+const targets = ["am", "en"] as const;
+type Target = typeof targets[number];
+type Translation = { turns: Turn[]; refined: boolean };
 
-function Translations(props: EditorProps) {
-  const [original, update] = useState(props.job);
-  const [view, select] = useState<View>("original");
-  const [translated, show] = useState<Job & { refined?: boolean }>();
-  const [error, warn] = useState("");
+function DocumentEditor({ job, lock, wave, time }: EditorProps) {
+  const [source, revision] = useState(job.version);
+  const [results, receive] = useState<Partial<Record<Target, Translation>>>({});
+  const [failed, fail] = useState<Partial<Record<Target, boolean>>>({});
   const [attempt, retry] = useState(0);
-  const [dirty, editing] = useState(false);
-  const sample = original.id === "example";
-  const same = view === "original" || view === original.language;
-  const path = "/" + original.id;
-  const endpoint = same ? path : path + "/translations/" + view + "?source=" + original.version;
+  const needed = targets.filter((lang) => lang !== job.language);
+  const order = [job.language, ...needed];
+
   useEffect(() => {
-    if (same) return;
-    if (sample) {
-      const lines = [
+    const controller = new AbortController();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    async function load(lang: Target, restart = false) {
+      if (job.language === lang || results[lang] ||
+          job.turns.every((t) => t.translations?.[lang] !== undefined)) return;
+      if (job.id === "example") {
+        const lines = [
         "ሰላም። ይህ የድጋፍ ማዕከል ነው። ዛሬ ስለ ስልክዎ እንዴት ልርዳዎት?",
         "ስልኬ ዛሬ ጠዋት መሥራት አቆመ። ቁጥሬ አምስት አራት ሦስት ሁለት አንድ ነው።",
       ];
-      const turns = JSON.parse(sessionStorage.getItem(endpoint) || "null") ??
-        original.turns.map((turn, i) => ({ ...turn, html: "<p>" + lines[i] + "</p>" }));
-      show({ ...original, language: "am", turns });
-      return;
-    }
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function load(restart = false) {
+        const turns = JSON.parse(sessionStorage.getItem("/example/translations/am?source=0") || "null") ??
+          job.turns.map((turn, i) => ({ ...turn, html: "<p>" + lines[i] + "</p>" }));
+        receive((old) => ({ ...old, am: { turns, refined: true } }));
+        return;
+      }
       try {
-        const result = await request(endpoint + (restart ? "&retry=true" : ""), {
+        const path = "/" + job.id + "/translations/" + lang + "?source=" + source;
+        const result = await request(path + (restart ? "&retry=true" : ""), {
           method: "POST", signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        if (result.status === "Failed") throw Error("Translation failed.");
+        if (result.status === "Failed") throw Error();
         if (result.status !== "Ready") {
-          timer = setTimeout(load, 2000);
+          timers.push(setTimeout(() => load(lang), 2000));
           return;
         }
-        show({ ...original, ...result, language: view, name: original.name + "-" + view });
-      } catch (e) {
-        if (!controller.signal.aborted) warn(String(e));
+        if (result.turns.length !== job.turns.length) throw Error();
+        receive((old) => ({ ...old, [lang]: result }));
+      } catch {
+        if (!controller.signal.aborted) fail((old) => ({ ...old, [lang]: true }));
       }
     }
-    load(attempt > 0);
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [endpoint, attempt, same, sample, original, view]);
+    fail({});
+    for (const lang of targets) load(lang, attempt > 0);
+    return () => {
+      controller.abort();
+      timers.forEach(clearTimeout);
+    };
+  }, [source, attempt, job]);
 
-  const job = same ? original : translated;
-  return (
-    <>
-      <div className="languages" role="group" aria-label="Document language">
-        {(["original", "en", "am"] as const).map((lang) => (
-          <button key={lang} disabled={dirty} aria-pressed={view === lang}
-            onClick={() => {
-              if (view === lang) return;
-              warn("");
-              show(undefined);
-              retry(0);
-              select(lang);
-            }}>
-            {{ original: "Original", en: "English", am: "Amharic" }[lang]}
-          </button>
-        ))}
-      </div>
-      {job ? (
-        <>
-          {!same && translated?.refined === false && (
-            <p role="status">Some passages use the NLLB draft. Gemma could not refine them.</p>
-          )}
-          <DocumentEditor {...props} key={same ? path : endpoint} job={job}
-            endpoint={endpoint} onSaved={(next) => { if (same) update(next); }}
-            lock={(value) => { editing(value); props.lock(value); }} />
-        </>
-      ) : (
-        <section className="document processing" role="status">
-          {error ? <div>{error}<button onClick={() => { warn(""); retry(attempt + 1); }}>Retry</button></div> :
-            <div className="progress-label"><span aria-hidden="true" />Translating into {view === "am" ? "Amharic" : "English"}…</div>}
-        </section>
-      )}
-    </>
-  );
-}
-
-function DocumentEditor({
-  job,
-  lock,
-  wave,
-  time,
-  endpoint,
-  onSaved,
-}: EditorProps & { endpoint: string; onSaved: (job: Job) => void }) {
+  function content(turn: Turn, index: number, lang: Job["language"]) {
+    if (lang === job.language) return turn.html;
+    if (lang === "en" || lang === "am")
+      return turn.translations?.[lang] ?? results[lang]?.turns[index]?.html;
+  }
   const [turns, set] = useState(job.turns),
     [editor, focus] = useState<Editor>(),
     [saved, status] = useState("Saved");
@@ -265,27 +233,37 @@ function DocumentEditor({
     persisted = useRef(turns),
     version = useRef(job.version),
     saving = useRef(false);
+  const available = useRef(results);
+  useEffect(() => { available.current = results; }, [results]);
   async function save() {
     if (saving.current) return;
     saving.current = true;
     try {
       while (persisted.current !== current.current) {
         const snapshot = current.current;
+        const combined = snapshot.map((turn, i) => {
+          const translations = { ...turn.translations };
+          for (const lang of needed) {
+            const result = available.current[lang];
+            if (result?.turns[i]) translations[lang] ??= result.turns[i].html;
+          }
+          return { ...turn, translations };
+        });
         if (job.id === "example") {
-          sessionStorage.setItem(endpoint === "/example" ? "example" : endpoint, JSON.stringify(snapshot));
+          sessionStorage.setItem("example", JSON.stringify(combined));
           version.current++;
           persisted.current = snapshot;
           continue;
         }
-        const result = await request(endpoint, {
+        const result = await request("/" + job.id, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ version: version.current, turns: snapshot }),
+          body: JSON.stringify({ version: version.current, turns: combined }),
         });
         version.current = result.version;
         persisted.current = snapshot;
       }
-      onSaved({ ...job, version: version.current, turns: persisted.current });
+      revision(version.current);
       status("Saved");
       lock(false);
     } catch (e) {
@@ -315,8 +293,7 @@ function DocumentEditor({
   const active = turns.findLastIndex((t) => t.start <= time);
   async function download() {
     const { Document, Paragraph, TextRun, Packer } = await import("docx");
-    const children = turns.flatMap((t) => {
-      const dom = new DOMParser().parseFromString(t.html, "text/html");
+    const children = turns.flatMap((t, i) => {
       return [
         new Paragraph({
           children: [
@@ -326,7 +303,12 @@ function DocumentEditor({
             }),
           ],
         }),
-        ...Array.from(dom.querySelectorAll("p,h1,h2,h3,h4,h5,h6,pre"), (p) => {
+        ...order.flatMap((lang) => {
+          const html = content(t, i, lang);
+          if (html === undefined) return [];
+          const dom = new DOMParser().parseFromString(html, "text/html");
+          return [new Paragraph({ children: [new TextRun({ text: names[lang], bold: true })] }),
+          ...Array.from(dom.querySelectorAll("p,h1,h2,h3,h4,h5,h6,pre"), (p) => {
           const walker = dom.createTreeWalker(p, NodeFilter.SHOW_TEXT),
             runs = [];
           while (walker.nextNode()) {
@@ -343,9 +325,10 @@ function DocumentEditor({
           }
           return new Paragraph({
             children: runs,
-            bidirectional: job.language === "ar",
+            bidirectional: lang === "ar",
             bullet: p.closest("li") ? { level: 0 } : undefined,
           });
+        })];
         }),
       ];
     });
@@ -438,6 +421,17 @@ function DocumentEditor({
             </p>
           )
         )}
+        {needed.map((lang) => {
+          if (results[lang]?.refined === false)
+            return <p key={lang} className="notice">{names[lang]} includes unrefined NLLB passages.</p>;
+          if (turns.every((turn, i) => content(turn, i, lang) !== undefined)) return null;
+          return failed[lang] ? (
+            <div className="row notice" key={lang} role="alert">
+              {names[lang]} translation unavailable.
+              <button onClick={() => retry(attempt + 1)}>Retry</button>
+            </div>
+          ) : <p className="notice" key={lang} role="status">Translating into {names[lang]}…</p>;
+        })}
         {turns.map((t, i) => (
           <article key={i} className={active === i ? "active" : ""}>
             <div className="row">
@@ -460,19 +454,24 @@ function DocumentEditor({
                 {t.speaker}
               </button>
             </div>
-            <div dir={job.language === "ar" ? "rtl" : "auto"}>
-              <Text
-                turn={t}
-                focus={focus}
-                edit={(html) =>
-                  change(
-                    current.current.map((v, k) =>
-                      i === k ? { ...v, html } : v,
-                    ),
-                  )
-                }
-              />
-            </div>
+            {order.map((lang) => {
+              const html = content(t, i, lang);
+              if (html === undefined) return null;
+              return (
+                <div className="language-line" key={lang}>
+                  <span>{names[lang]}</span>
+                  <div lang={lang} dir={lang === "ar" ? "rtl" : "ltr"}>
+                    <Text html={html} focus={focus} edit={(value) =>
+                      change(current.current.map((turn, k) => {
+                        if (i !== k) return turn;
+                        if (lang === job.language) return { ...turn, html: value };
+                        return { ...turn, translations: { ...turn.translations, [lang]: value } };
+                      }))
+                    } />
+                  </div>
+                </div>
+              );
+            })}
           </article>
         ))}
       </section>

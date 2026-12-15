@@ -28,9 +28,9 @@ export default function Home() {
   const [signed, login] = useState(false),
     [rows, list] = useState<Job[]>([]),
     [doc, open] = useState<Job>();
-  const [file, select] = useState<File>(),
+  const [file, setFile] = useState<File>(),
     [online, connected] = useState<boolean>(),
-    [lang, language] = useState("am"),
+    [lang, language] = useState(""),
     [busy, wait] = useState(false),
     [error, warn] = useState("");
   useEffect(() => {
@@ -42,6 +42,10 @@ export default function Home() {
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
+  function select(next?: File) {
+    setFile(next);
+    language("");
+  }
   const blocked = dirty || loading || busy;
   function navigate(id?: string) {
     if (blocked) return;
@@ -135,7 +139,7 @@ export default function Home() {
     };
   }, [signed]);
   async function submit() {
-    if (!file) return;
+    if (!file || !lang) return;
     const data = new FormData();
     data.append("file", file);
     data.append("language", lang);
@@ -340,7 +344,8 @@ export default function Home() {
             <div className="row">
               <label>
                 Spoken language{" "}
-                <select value={lang} onChange={(e) => language(e.target.value)}>
+                <select required disabled={!file} value={lang} onChange={(e) => language(e.target.value)}>
+                  <option value="" disabled>Choose language</option>
                   {Object.entries(languages).map(([id, l]) => (
                     <option key={id} value={id}>
                       {l}
@@ -350,7 +355,7 @@ export default function Home() {
               </label>
               <button
                 className="primary right"
-                disabled={!file || !preview || busy || !online}
+                disabled={!lang || !file || !preview || busy || !online}
                 onClick={submit}
               >
                 {busy ? "Uploading…" : "Transcribe"}

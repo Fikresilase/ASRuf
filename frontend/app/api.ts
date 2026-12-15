@@ -10,6 +10,7 @@ export type Turn = {
   speaker: string;
   start: number;
   html: string;
+  translations?: Partial<Record<"am" | "en", string>>;
 };
 export type Job = {
   id: string;

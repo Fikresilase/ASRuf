@@ -81,3 +81,11 @@ def test_translation_order_and_limits():
     parts = list(chunks(text, type('Tokenizer', (), {'encode': staticmethod(list)})))
     assert all(len(part) <= 400 for part in parts)
     assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+
+
+def test_multilingual_edits_preserve_audio_alignment():
+    turns = [dict(start=4, speaker="A", html="original", translations={"en": "saved"})]
+    api.apply_edits(turns, [dict(start=9, speaker="B", html="fixed", translations={"am": "edit"})])
+    assert turns == [dict(start=4, speaker="B", html="fixed", translations={"en": "saved", "am": "edit"})]
+    with pytest.raises(api.HTTPException):
+        api.apply_edits(turns, [dict(speaker="B", html="fixed", translations={"en": 42})])

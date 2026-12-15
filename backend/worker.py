@@ -53,6 +53,10 @@ def status(uid, state, cleaned=False):
         conn.execute(
             "UPDATE jobs SET status=%s, cleaned=%s WHERE id=%s", (state, cleaned, uid)
         )
+        if state == "Ready":
+            conn.execute("""INSERT INTO translations(job,source,target)
+                SELECT id,version,target FROM jobs CROSS JOIN (VALUES ('am'),('en')) AS langs(target)
+                WHERE id=%s AND language<>target ON CONFLICT DO NOTHING""", (uid,))
 
 
 REVISIONS = {

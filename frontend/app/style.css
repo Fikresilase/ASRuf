@@ -526,3 +526,35 @@ section.processing {
     animation: none;
   }
 }
+.rename {
+  width: min(420px, 92vw);
+  border: 0;
+  border-radius: 18px;
+  color: inherit;
+  padding: 26px;
+  box-shadow: 0 18px 64px #102e3240;
+}
+.rename::backdrop {
+  background: #102e3266;
+  backdrop-filter: blur(3px);
+}
+.rename h2 { margin: 0; letter-spacing: -.04em; }
+.rename p { margin: 6px 0 22px; line-height: 1.5; }
+.rename label { font-size: 14px; font-weight: 700; }
+.rename input {
+  display: block;
+  width: 100%;
+  margin: 8px 0 24px;
+  border: 1px solid #abc5bf;
+  border-radius: 9px;
+  padding: 12px;
+
+  font-family: inherit;
+  font-size: 16px;
+  color: inherit;
+}
+.rename input:focus {
+  outline: 3px solid #00847220;
+  border-color: #008472;
+}
+.rename button.primary { padding: 11px 18px; }

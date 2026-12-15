@@ -171,6 +171,9 @@ function DocumentEditor({
   const [turns, set] = useState(job.turns),
     [editor, focus] = useState<Editor>(),
     [saved, status] = useState("Saved");
+  const rename = useRef<HTMLDialogElement>(null);
+  const [speaker, chooseSpeaker] = useState("");
+  const [draft, setDraft] = useState("");
   const current = useRef(turns),
     persisted = useRef(turns),
     version = useRef(job.version),
@@ -281,6 +284,29 @@ function DocumentEditor({
           <button onClick={save}>Retry</button>
         </p>
       )}
+      <dialog ref={rename} className="rename" aria-labelledby="rename-title">
+        <form method="dialog" onSubmit={(event) => {
+          const name = draft.trim();
+          if (!name) return event.preventDefault();
+          if (name !== speaker)
+            change(turns.map((turn) =>
+              turn.speaker === speaker ? { ...turn, speaker: name } : turn,
+            ));
+        }}>
+          <h2 id="rename-title">Rename speaker</h2>
+          <p>This updates every turn by this speaker in this call.</p>
+          <label>
+            Speaker name
+            <input dir="auto" value={draft} required
+              onChange={(event) => setDraft(event.target.value)}
+              onFocus={(event) => event.target.select()} />
+          </label>
+          <div className="row">
+            <button type="button" className="right" onClick={() => rename.current?.close()}>Cancel</button>
+            <button className="primary" disabled={!draft.trim()}>Rename</button>
+          </div>
+        </form>
+      </dialog>
       <section className="document">
         <div
           className="row tools"
@@ -336,16 +362,9 @@ function DocumentEditor({
               <button
                 title="Rename speaker"
                 onClick={() => {
-                  const name = prompt(
-                    "Rename this speaker throughout the call",
-                    t.speaker,
-                  )?.trim();
-                  if (name)
-                    change(
-                      turns.map((v) =>
-                        v.speaker === t.speaker ? { ...v, speaker: name } : v,
-                      ),
-                    );
+                  chooseSpeaker(t.speaker);
+                  setDraft(t.speaker);
+                  rename.current?.showModal();
                 }}
               >
                 {t.speaker}

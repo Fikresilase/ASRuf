@@ -49,8 +49,14 @@ test("review, save and export a speaker turn", async ({ page }) => {
   await expect(page.getByRole("toolbar")).toBeVisible();
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
-  page.once("dialog", (dialog) => dialog.accept("Agent"));
   await page.getByText("Speaker 1").click();
+  const field = page.getByLabel("Speaker name");
+  await expect(field).toHaveValue("Speaker 1");
+  await field.fill("  ");
+  await expect(page.getByRole("button", { name: "Rename", exact: true })).toBeDisabled();
+  await field.fill("Agent");
+  await field.press("Enter");
+  await expect(page.getByRole("dialog")).toBeHidden();
   const editor = page.locator(".tiptap");
   await expect(page.locator("details")).toHaveCount(0);
   await editor.fill("Reviewed");

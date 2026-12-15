@@ -8,7 +8,7 @@ import {
   FileAudio,
   LogOut,
   PanelLeft,
-  SquarePen,
+  Plus,
 } from "lucide-react";
 import Review from "./review";
 import { request, languages, sample, type Job } from "./api";
@@ -173,7 +173,7 @@ export default function Home() {
               disabled={blocked}
               onClick={() => navigate()}
             >
-              <SquarePen />
+              <Plus />
               <span>New transcription</span>
             </button>
             <nav aria-label="Transcription history">
@@ -360,8 +360,8 @@ export default function Home() {
           </section>
           {online === false && (
             <p role="status">
-              The private transcription server is offline. You can still review
-              the sample call.
+              Cannot reach Spark. Check the private connection and allow local
+              network access in your browser. Retrying automatically.
             </p>
           )}
         </main>

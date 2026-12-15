@@ -41,3 +41,23 @@ def get(key):
     finally:
         response.close()
         response.release_conn()
+
+
+def available_gib():
+    with open("/proc/meminfo") as info:
+        return next(int(line.split()[1]) for line in info if line.startswith("MemAvailable:")) / 2**20
+
+
+def inference(*args):
+    """One local inference child at a time across both ASRuf containers."""
+    import subprocess
+    import sys
+    import time
+
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(17053)")
+        if available_gib() < 6:
+            print("Waiting for at least 6 GiB of available memory", flush=True)
+            while available_gib() < 6:
+                time.sleep(3)
+        subprocess.run([sys.executable, "-u", *map(str, args)], check=True)

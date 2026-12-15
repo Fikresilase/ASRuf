@@ -42,3 +42,9 @@ GitHub Actions checks pushes and pull requests. Manual deployment from main uses
 Use [NLLB-200 distilled 600M](https://huggingface.co/facebook/nllb-200-distilled-600M) only for noncommercial evaluation under CC BY-NC 4.0. Obtain appropriate rights or replace the model before commercial use. The translator shares the GPU image and persistent model cache with ASR. New transcripts automatically queue Amharic and English, excluding the original language. Opening an older transcript requests missing translations. The editor saves available translations alongside the original in the versioned MinIO draft. Changes to the original preserve existing translations for manual review. The scripted example uses a fixed Amharic translation.
 
 For private deployment without GitHub access to the Spark network, run `./deploy-spark.ps1 -RunId <successful-main-push-id>` from the matching checkout. The script downloads the GitHub Actions spark artifact and applies it through SSH. The hosted Spark workflow requires the Tailscale and SSH secrets.
+
+## Inference memory
+
+ASRuf uses a database advisory lock to serialize its own heavy inference children. Below 6 GiB available host memory, pending work waits. Above 12 GiB, ASR can prefetch the cached NLLB weights into reclaimable file pages. Child exit releases model allocations before API post-editing. Shared Gemma settings belong to its operator.
+
+[fastText language identification](https://huggingface.co/facebook/fasttext-language-identification) runs on CPU and is cached alongside NLLB. For each segment, script and classifier confidence determine the NLLB source, falling back to the upload language when ambiguous. Existing drafts remain intact.

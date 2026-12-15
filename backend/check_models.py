@@ -23,7 +23,6 @@ def check(path):
         lang = sys.argv[2]
         text = recognizer(lang)(audio[:320000])
         print(lang, "decoded characters", len(text), flush=True)
-        recognizer.cache_clear()
 
 
 if __name__ == "__main__":

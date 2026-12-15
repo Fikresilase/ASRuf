@@ -6,12 +6,12 @@ import re
 import subprocess
 import sys
 import time
-from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
-from store import BUCKET, LANGUAGES, db, put, storage
+from translation import PROTECTED
+from store import BUCKET, LANGUAGES, db, get, put, storage, inference, available_gib
 
 
 def guard(raw, cleaned):
@@ -20,6 +20,7 @@ def guard(raw, cleaned):
 
     return (
         bool(cleaned.strip())
+        and PROTECTED.findall(raw) == PROTECTED.findall(cleaned)
         and re.findall(r"\d+", raw) == re.findall(r"\d+", cleaned)
         and SequenceMatcher(None, raw, cleaned, autojunk=False).ratio() >= 0.8
     )
@@ -76,7 +77,6 @@ def model_path(lang):
     )
 
 
-@lru_cache(maxsize=1)
 def recognizer(lang):
     path = model_path(lang)
     if lang == "om":
@@ -126,7 +126,6 @@ def speaker_path():
     )
 
 
-@lru_cache
 def diarizer():
     from nemo.collections.asr.models import SortformerEncLabelModel
 
@@ -140,6 +139,19 @@ def spans(segments):
     for segment in segments:
         start, end, label = segment.split()
         yield float(start), float(end), label
+
+
+def warm_weights():
+    try:
+        for path in Path(os.environ["HF_HOME"]).glob(
+            "hub/models--facebook--nllb-200-distilled-600M/snapshots/*/pytorch_model.bin"
+        ):
+            with path.open("rb") as weights:
+                while available_gib() >= 12 and weights.read(8 * 1024**2):
+                    pass
+            break
+    except OSError:
+        logging.warning("Skipping optional translation prefetch")
 
 
 def process(uid, lang, folder):
@@ -180,15 +192,15 @@ def process(uid, lang, folder):
         BUCKET, f"{uid}/playback.mp3", str(mp3), content_type="audio/mpeg"
     )
     status(uid, "Separating speakers")
-    recognizer.cache_clear()
-    gc.collect()
-    torch.cuda.empty_cache()
     segments = diarizer().diarize(audio=[str(wav)], batch_size=1)[0]
-    diarizer.cache_clear()
     gc.collect()
     torch.cuda.empty_cache()
     status(uid, "Transcribing")
     decode = recognizer(lang)
+    if available_gib() >= 12:
+        # Warm reclaimable file pages only, never another CUDA model during ASR.
+        from threading import Thread
+        Thread(target=warm_weights, daemon=True).start()
     speakers, turns = {}, []
     with sf.SoundFile(wav) as stream:
         for begin, end, label in sorted(spans(segments)):
@@ -209,6 +221,10 @@ def process(uid, lang, folder):
     if not turns:
         raise ValueError("No speech detected")
     put(f"{uid}/raw", turns)
+
+
+def proofread(uid, lang):
+    turns = get(f"{uid}/raw")
     enabled = bool(os.getenv("GEMMA_KEY"))
     if enabled:
         status(uid, "Proofreading")
@@ -245,15 +261,18 @@ def main():
             uid = job["id"]
             try:
                 status(uid, "Preparing audio")
-                with TemporaryDirectory() as folder:
-                    process(uid, job["language"], Path(folder))
+                inference("worker.py", "--recognize", uid, job["language"])
+                proofread(uid, job["language"])
             except Exception:
                 logging.getLogger(__name__).exception("Job %s failed", uid)
                 status(uid, "Failed")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--download"]:
+    if sys.argv[1:2] == ["--recognize"]:
+        with TemporaryDirectory() as folder:
+            process(sys.argv[2], sys.argv[3], Path(folder))
+    elif sys.argv[1:] == ["--download"]:
         for language in LANGUAGES:
             print(language, model_path(language))
         print("speakers", speaker_path())

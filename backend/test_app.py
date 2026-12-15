@@ -89,3 +89,50 @@ def test_multilingual_edits_preserve_audio_alignment():
     assert turns == [dict(start=4, speaker="B", html="fixed", translations={"en": "saved", "am": "edit"})]
     with pytest.raises(api.HTTPException):
         api.apply_edits(turns, [dict(speaker="B", html="fixed", translations={"en": 42})])
+
+
+def test_language_routing_and_protected_text(monkeypatch):
+    import translation as tr
+    from unittest.mock import Mock
+
+    detector = Mock()
+    detector.predict.return_value = (["__label__eng_Latn"], [0.99])
+    example = "Visit ArabicWithAmina.com for courses on how to learn Arabic."
+    assert tr.detect(example, "ar", detector) == "en"
+    assert tr.detect("\u0625\u0644\u0649", "en", detector) == "ar"
+    detector.predict.return_value = (["__label__tir_Ethi"], [0.91])
+    assert tr.detect("\u1260\u1230\u120b\u121d", "am", detector) == "ti"
+    detector.predict.return_value = (["__label__som_Latn"], [0.31])
+    assert tr.detect("OK", "om", detector) == "om"
+    item = {"id": 20, "source": "en", "original": example}
+    assert tr.drafts([item], "en", None, None) is None
+    assert tr.postedit([item], "en", []) == ({20: example}, True)
+
+    def translate(batch, tokenizer, model, target):
+        assert tokenizer.src_lang == "eng_Latn"
+        for part in batch:
+            part["draft"] = "translated"
+
+    monkeypatch.setattr(tr, "translate_batch", translate)
+    tr.drafts([item], "am", Mock(), Mock())
+    assert item["draft"] == "translated ArabicWithAmina.com translated"
+    with pytest.raises(ValueError):
+        tr.validate([item], [{"id": 20, "text": "com"}])
+    editor = Mock(side_effect=[ValueError(), ["corrected ArabicWithAmina.com"]])
+    monkeypatch.setattr(tr, "refine", editor)
+    assert tr.postedit([item], "am", []) == ({20: "corrected ArabicWithAmina.com"}, True)
+
+
+def test_inference_lock_and_child_exit(monkeypatch):
+    import store
+    from unittest.mock import MagicMock
+    import subprocess
+    conn = MagicMock()
+    monkeypatch.setattr(store, "db", lambda: conn)
+    monkeypatch.setattr(store, "available_gib", lambda: 16)
+    child = MagicMock(side_effect=subprocess.CalledProcessError(1, "child"))
+    monkeypatch.setattr(subprocess, "run", child)
+    with pytest.raises(subprocess.CalledProcessError):
+        store.inference("worker.py", "--recognize")
+    conn.__enter__.return_value.execute.assert_called_once()
+    conn.__exit__.assert_called_once()

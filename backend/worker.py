@@ -77,13 +77,13 @@ def model_path(lang):
     )
 
 
-def recognizer(lang):
+def recognizer(lang, device):
     path = model_path(lang)
     if lang == "om":
         from nemo.collections.asr.models import ASRModel
 
         model = ASRModel.restore_from(
-            str(Path(path) / "addis-scribe-oromo-streaming.nemo")
+            str(Path(path) / "addis-scribe-oromo-streaming.nemo"), map_location=device
         )
         model.set_inference_prompt("om-ET")
 
@@ -96,7 +96,7 @@ def recognizer(lang):
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
         processor = AutoProcessor.from_pretrained(path)
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(path).to("cuda").eval()
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(path).to(device).eval()
 
         def arabic(audio):
             inputs = processor.apply_transcription_request(audio, language="ar").to(
@@ -111,7 +111,7 @@ def recognizer(lang):
         return arabic
     from transformers import pipeline
 
-    asr = pipeline("automatic-speech-recognition", model=path, device=0)
+    asr = pipeline("automatic-speech-recognition", model=path, device=device)
     return lambda audio: asr(audio)["text"]
 
 
@@ -126,12 +126,12 @@ def speaker_path():
     )
 
 
-def diarizer():
+def diarizer(device):
     from nemo.collections.asr.models import SortformerEncLabelModel
 
     path = speaker_path()
     return SortformerEncLabelModel.restore_from(
-        restore_path=path, map_location="cuda", strict=False
+        restore_path=path, map_location=device, strict=False
     ).eval()
 
 
@@ -154,7 +154,7 @@ def warm_weights():
         logging.warning("Skipping optional translation prefetch")
 
 
-def process(uid, lang, folder):
+def process(uid, lang, folder, device):
     import soundfile as sf
     import torch
 
@@ -192,11 +192,16 @@ def process(uid, lang, folder):
         BUCKET, f"{uid}/playback.mp3", str(mp3), content_type="audio/mpeg"
     )
     status(uid, "Separating speakers")
-    segments = diarizer().diarize(audio=[str(wav)], batch_size=1)[0]
+    if device == "cuda":
+        # Create the primary context before NeMo consumes host memory on GB10.
+        free, _ = torch.cuda.mem_get_info()
+        print(f"CUDA ready before NeMo: {free / 2**30:.2f} GiB free", flush=True)
+    segments = diarizer(device).diarize(audio=[str(wav)], batch_size=1)[0]
     gc.collect()
-    torch.cuda.empty_cache()
+    if device == "cuda":
+        torch.cuda.empty_cache()
     status(uid, "Transcribing")
-    decode = recognizer(lang)
+    decode = recognizer(lang, device)
     if available_gib() >= 12:
         # Warm reclaimable file pages only, never another CUDA model during ASR.
         from threading import Thread
@@ -247,6 +252,21 @@ def proofread(uid, lang):
     status(uid, "Ready", enabled)
 
 
+CUDA_FAILURE = 75
+
+
+def recognize(uid, lang):
+    args = ("worker.py", "--recognize", uid, lang)
+    try:
+        inference(*args)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != CUDA_FAILURE:
+            raise
+        # Exit the CUDA process first so the CPU retry inherits no GPU allocations.
+        logging.warning("Retrying job %s on CPU", uid)
+        inference(*args, "--cpu")
+
+
 def main():
     # A session lock allows a replacement worker to resume interrupted jobs.
     with db() as lock:
@@ -261,7 +281,7 @@ def main():
             uid = job["id"]
             try:
                 status(uid, "Preparing audio")
-                inference("worker.py", "--recognize", uid, job["language"])
+                recognize(uid, job["language"])
                 proofread(uid, job["language"])
             except Exception:
                 logging.getLogger(__name__).exception("Job %s failed", uid)
@@ -270,8 +290,23 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--recognize"]:
+        cpu = "--cpu" in sys.argv
+        if cpu:
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        import torch
+
         with TemporaryDirectory() as folder:
-            process(sys.argv[2], sys.argv[3], Path(folder))
+            device = "cpu" if cpu or not torch.cuda.is_available() else "cuda"
+            try:
+                process(sys.argv[2], sys.argv[3], Path(folder), device)
+            except RuntimeError as exc:
+                if device != "cuda" or not (
+                    isinstance(exc, torch.cuda.OutOfMemoryError)
+                    or "cuda" in str(exc).lower()
+                ):
+                    raise
+                logging.exception("CUDA failed during recognition")
+                sys.exit(CUDA_FAILURE)
     elif sys.argv[1:] == ["--download"]:
         for language in LANGUAGES:
             print(language, model_path(language))

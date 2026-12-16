@@ -7,6 +7,23 @@ from fastapi.testclient import TestClient
 from worker import guard
 
 
+def test_cuda_retry(monkeypatch):
+    import subprocess
+    import worker
+    from unittest.mock import Mock
+
+    run = Mock(side_effect=[subprocess.CalledProcessError(worker.CUDA_FAILURE, "asr"), None])
+    monkeypatch.setattr(worker, "inference", run)
+    worker.recognize("id", "am")
+    assert run.call_count == 2
+    run.assert_called_with("worker.py", "--recognize", "id", "am", "--cpu")
+    run.reset_mock()
+    run.side_effect = subprocess.CalledProcessError(1, "asr")
+    with pytest.raises(subprocess.CalledProcessError):
+        worker.recognize("id", "am")
+    assert run.call_count == 1
+
+
 @pytest.mark.parametrize("change", ["Call 123.", "Call 124", "Call", ""])
 def test_cleanup(change):
     assert guard("Call 123", change) == (change == "Call 123.")

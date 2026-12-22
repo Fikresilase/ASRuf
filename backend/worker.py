@@ -178,6 +178,7 @@ def process(uid, lang, folder, device):
             "-ar",
             "16000",
             str(wav),
+            "-vn", "-ac", "1", "-ar", "48000", str(folder / "wide.wav"),
             "-vn",
             "-ac",
             "1",
@@ -191,12 +192,28 @@ def process(uid, lang, folder, device):
     client.fput_object(
         BUCKET, f"{uid}/playback.mp3", str(mp3), content_type="audio/mpeg"
     )
-    status(uid, "Separating speakers")
     if device == "cuda":
         # Create the primary context before NeMo consumes host memory on GB10.
         free, _ = torch.cuda.mem_get_info()
         print(f"CUDA ready before NeMo: {free / 2**30:.2f} GiB free", flush=True)
-    segments = diarizer(device).diarize(audio=[str(wav)], batch_size=1)[0]
+    status(uid, "Enhancing audio")
+    import enhance
+    try:
+        wav = enhance.enhance(wav, folder)
+        listening = enhance.playback(wav, folder)
+        client.fput_object(BUCKET, f"{uid}/enhanced.mp3", str(listening), content_type="audio/mpeg")
+        with db() as conn:
+            conn.execute("UPDATE jobs SET enhanced=true WHERE id=%s", (uid,))
+    except Exception:
+        logging.exception("Audio enhancement incomplete, continuing with available audio")
+    gc.collect()
+    status(uid, "Separating speakers")
+    segments = sorted(spans(diarizer(device).diarize(audio=[str(wav)], batch_size=1)[0]))
+    edits = {}
+    try:
+        edits = enhance.isolate(wav, segments, device, folder)
+    except Exception:
+        logging.exception("Keeping mixed audio for overlapping speech")
     gc.collect()
     if device == "cuda":
         torch.cuda.empty_cache()
@@ -208,7 +225,7 @@ def process(uid, lang, folder, device):
         Thread(target=warm_weights, daemon=True).start()
     speakers, turns = {}, []
     with sf.SoundFile(wav) as stream:
-        for begin, end, label in sorted(spans(segments)):
+        for begin, end, label in segments:
             speaker = speakers.setdefault(label, f"Speaker {len(speakers) + 1}")
             start = int(begin * 16000)
             stop = min(len(stream), int(end * 16000))
@@ -217,6 +234,7 @@ def process(uid, lang, folder, device):
                 clip = stream.read(min(stop - start, 20 * 16000), dtype="float32")
                 if len(clip) < 800:
                     break
+                enhance.apply_stems(clip, start, edits.get(label, ()))
                 text = decode(clip).strip()
                 if text:
                     turns.append(
@@ -308,6 +326,8 @@ if __name__ == "__main__":
                 logging.exception("CUDA failed during recognition")
                 sys.exit(CUDA_FAILURE)
     elif sys.argv[1:] == ["--download"]:
+        from audio_models import download
+        download()
         for language in LANGUAGES:
             print(language, model_path(language))
         print("speakers", speaker_path())

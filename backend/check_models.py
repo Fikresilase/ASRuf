@@ -17,11 +17,11 @@ def check(path):
         for stage in ["speakers", *LANGUAGES]:
             subprocess.run([sys.executable, __file__, str(path), stage], check=True)
     elif sys.argv[2] == "speakers":
-        segments = diarizer().diarize(audio=[str(path)], batch_size=1)[0]
+        segments = diarizer("cuda").diarize(audio=[str(path)], batch_size=1)[0]
         print("Detected turns", len(list(spans(segments))))
     else:
         lang = sys.argv[2]
-        text = recognizer(lang)(audio[:320000])
+        text = recognizer(lang, "cuda")(audio[:320000])
         print(lang, "decoded characters", len(text), flush=True)
 
 

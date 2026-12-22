@@ -47,7 +47,10 @@ export default function Review({
 }) {
   const ready = job?.status === "Ready";
   const stage = job?.status ?? "Uploading";
+  const [enhanced, setEnhanced] = useState(false);
+  const position = useRef({ time: 0, rate: 1, playing: false });
   const source =
+    (enhanced && job?.enhanced && api + "/jobs/" + job.id + "/audio?enhanced=true") ||
     upload ||
     (job?.id === "example"
       ? "/example.mp3"
@@ -70,10 +73,14 @@ export default function Review({
       progressColor: "#007969",
       url: source,
     });
-    if (upload)
-      player.once("ready", () => {
+    fail(false);
+    player.once("ready", () => {
+      const saved = position.current;
+      player.setTime(saved.time);
+      player.setPlaybackRate(saved.rate);
+      if (saved.playing || (upload && !saved.time))
         player.play().catch(() => play(false));
-      });
+    });
     wave.current = player;
     player.on("play", () => play(true));
     player.on("pause", () => play(false));
@@ -87,6 +94,7 @@ export default function Review({
     }
     window.addEventListener("keydown", keys);
     return () => {
+      position.current = { time: player.getCurrentTime(), rate: player.getPlaybackRate(), playing: player.isPlaying() };
       window.removeEventListener("keydown", keys);
       player.destroy();
     };
@@ -113,6 +121,13 @@ export default function Review({
             <button onClick={() => wave.current?.skip(5)}>+5s</button>
             <span>{stamp(time)}</span>
             <div className="wave" ref={container} />
+            {job?.enhanced && (
+              <select aria-label="Audio version" value={enhanced ? "enhanced" : "original"}
+                onChange={e => setEnhanced(e.target.value === "enhanced")}>
+                <option value="original">Original</option>
+                <option value="enhanced">Enhanced</option>
+              </select>
+            )}
             <select
               aria-label="Speed"
               defaultValue="1"

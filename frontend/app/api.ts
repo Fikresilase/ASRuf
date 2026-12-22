@@ -14,6 +14,7 @@ export type Turn = {
   translations?: Partial<Record<"am" | "en", string>>;
 };
 export type Job = {
+  enhanced?: boolean;
   id: string;
   name: string;
   language: keyof typeof languages | "en";

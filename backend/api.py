@@ -18,6 +18,7 @@ async def lifespan(app):
             id uuid PRIMARY KEY, name text NOT NULL, language text NOT NULL,
             status text DEFAULT 'Queued', created timestamptz DEFAULT now(),
             version int DEFAULT 0, cleaned boolean DEFAULT false)""")
+        conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS enhanced boolean DEFAULT false")
         conn.execute("""CREATE TABLE IF NOT EXISTS translations (
             job uuid REFERENCES jobs(id) ON DELETE CASCADE, source int, target text,
             status text DEFAULT 'Queued', version int DEFAULT 0, refined boolean DEFAULT false,
@@ -88,8 +89,9 @@ def document(uid: UUID):
 
 
 @app.get("/jobs/{uid}/audio")
-def audio(uid: UUID):
-    response = storage().get_object(BUCKET, f"{uid}/playback.mp3")
+def audio(uid: UUID, enhanced: bool = False):
+    track = "enhanced" if enhanced else "playback"
+    response = storage().get_object(BUCKET, f"{uid}/{track}.mp3")
 
     def chunks():
         try:

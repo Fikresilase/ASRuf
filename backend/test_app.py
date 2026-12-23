@@ -7,6 +7,69 @@ from fastapi.testclient import TestClient
 from worker import guard
 
 
+def test_proofreading_batches_and_preserves_fragments(monkeypatch):
+    import worker
+    from unittest.mock import Mock
+    turns = [{"raw": "Hi"}] + [{"raw": f"This is call {n}"} for n in range(14)]
+    monkeypatch.setenv("GEMMA_KEY", "test")
+    monkeypatch.setattr(worker, "get", lambda _: turns)
+    monkeypatch.setattr(worker, "put", Mock())
+    monkeypatch.setattr(worker, "status", Mock())
+    cleanup = Mock(side_effect=lambda batch, _: [s["original"]+"." for s in batch])
+    monkeypatch.setattr(worker, "cleanup", cleanup)
+    worker.proofread("job", "am")
+    assert [len(c.args[0]) for c in cleanup.call_args_list] == [12, 2]
+    assert turns[0]["html"] == "<p>Hi</p>"
+    assert turns[-1]["html"] == "<p>This is call 13.</p>"
+    cleanup.side_effect = ValueError("malformed response")
+    worker.proofread("job", "am")
+    assert turns[-1]["html"] == "<p>This is call 13</p>"
+    worker.status.assert_called_with("job", "Ready", False)
+
+
+def test_cache_never_copies_manually_edited_versions(monkeypatch):
+    import worker
+    from unittest.mock import MagicMock
+    conn, client = MagicMock(), MagicMock()
+    monkeypatch.setattr(worker, "storage", lambda: client)
+    conn.execute.return_value.fetchone.return_value = {"id": "old", "cleaned": True}
+    conn.execute.return_value.fetchall.return_value = [{"target": "en", "refined": True}]
+    job = {"id": "new", "language": "am", "fingerprint": "audio-v2:123"}
+    assert worker.reuse(conn, job)
+    assert [c.args[2].object_name for c in client.copy_object.call_args_list] == [
+        "old/playback.mp3", "old/enhanced.mp3", "old/raw", "old/draft-0",
+        "old/translations/0/en/0",
+    ]
+    assert not worker.reuse(conn, {})
+
+
+def test_progress_is_preview_only(monkeypatch):
+    from uuid import uuid4
+    from unittest.mock import MagicMock
+    uid = uuid4()
+    db = MagicMock()
+    db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {
+        "status": "Transcribing", "fingerprint": "internal"
+    }
+    monkeypatch.setattr(api, "db", db)
+    preview = [{"speaker": "Speaker 1", "start": 0, "text": "Hello"}]
+    monkeypatch.setattr(api, "get", lambda key: preview if key == f"{uid}/preview" else None)
+    assert api.document(uid) == {"status": "Transcribing", "preview": preview}
+
+
+def test_memory_pressure_serializes_inference(monkeypatch):
+    import store
+    import subprocess
+    from unittest.mock import MagicMock
+    conn = MagicMock()
+    monkeypatch.setattr(store, "db", lambda: conn)
+    monkeypatch.setattr(subprocess, "run", MagicMock())
+    for gib, lock in [(10, "pg_advisory_xact_lock"), (24, "pg_advisory_xact_lock_shared")]:
+        monkeypatch.setattr(store, "available_gib", lambda: gib)
+        store.inference("worker.py", "--recognize")
+        conn.__enter__.return_value.execute.assert_called_with(f"SELECT {lock}(17053)")
+
+
 def test_cuda_retry(monkeypatch):
     import subprocess
     import worker

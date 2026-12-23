@@ -14,6 +14,7 @@ export type Turn = {
   translations?: Partial<Record<"am" | "en", string>>;
 };
 export type Job = {
+  preview?: {start: number; speaker: string; text: string}[];
   enhanced?: boolean;
   id: string;
   name: string;

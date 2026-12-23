@@ -9,7 +9,7 @@ import time
 from collections import Counter, defaultdict
 
 import httpx
-from store import db, get, put, inference
+from store import db, get, put, inference, available_gib
 
 CODES = dict(ar="arb_Arab", am="amh_Ethi", ti="tir_Ethi", om="gaz_Latn",
              so="som_Latn", en="eng_Latn")
@@ -164,17 +164,33 @@ def drafts(segments, target, tokenizer, model):
     return model
 
 
-def generate(uid, source, language, targets):
+def generate(uid, source, language, targets, preload=False):
     import fasttext
     import gc
     import torch
     from transformers import AutoTokenizer
 
+    model = None
+    if preload:
+        try:
+            model = engine()
+        except RuntimeError:
+            logging.warning("NLLB preload unavailable; deferring allocation")
+        with db() as conn:
+            conn.autocommit = True
+            for _ in range(120):
+                row = conn.execute("SELECT status FROM jobs WHERE id=%s", (uid,)).fetchone()
+                if not row or row["status"] == "Failed":
+                    return
+                if row["status"] == "Ready":
+                    break
+                time.sleep(0.5)
+            else:
+                return
     tokenizer = AutoTokenizer.from_pretrained(model_path())
     segments = prepare(get(f"{uid}/draft-{source}"), language,
                        fasttext.load_model(detector_path()), tokenizer)
     gc.collect()
-    model = None
     for target in targets:
         try:
             model = drafts(segments, target, tokenizer, model)
@@ -234,16 +250,38 @@ def main():
     with db() as conn:
         conn.autocommit = True
         conn.execute("SELECT pg_advisory_lock(17052)")
+        attempted = None
         while True:
             job = conn.execute("""SELECT t.job,t.source,j.language,array_agg(t.target) AS targets
                 FROM translations t JOIN jobs j ON j.id=t.job WHERE t.status='Queued'
                 GROUP BY t.job,t.source,j.language ORDER BY min(t.created) LIMIT 1""").fetchone()
             if not job:
-                time.sleep(2)
+                upcoming = conn.execute("""SELECT id,language FROM jobs
+                    WHERE status IN ('Transcribing','Proofreading') ORDER BY created LIMIT 1""").fetchone()
+                if upcoming and upcoming["id"] != attempted and available_gib() >= 16:
+                    attempted = upcoming["id"]
+                    lang = upcoming["language"]
+                    try:
+                        inference("translation.py", "--preload", attempted, 0, lang,
+                                  *(t for t in ("am", "en") if t != lang))
+                    except Exception:
+                        logging.exception("Optional translation preload failed")
+                else:
+                    time.sleep(1)
                 continue
             uid, source, targets = job["job"], job["source"], job["targets"]
             try:
-                inference("translation.py", "--generate", uid, source, job["language"], *targets)
+                from minio.error import S3Error
+                pending = []
+                for target in targets:
+                    try:
+                        get(f"{uid}/translations/{source}/{target}/nllb")
+                    except S3Error as exc:
+                        if exc.code != "NoSuchKey":
+                            raise
+                        pending.append(target)
+                if pending:
+                    inference("translation.py", "--generate", uid, source, job["language"], *pending)
             except Exception:
                 logging.exception("NLLB generation failed for %s", uid)
             for target in targets:
@@ -261,7 +299,7 @@ def main():
 if __name__ == "__main__":
     if "--download" in sys.argv:
         print(model_path(), detector_path())
-    elif "--generate" in sys.argv:
-        generate(*sys.argv[2:5], sys.argv[5:])
+    elif sys.argv[1:2] in (["--generate"], ["--preload"]):
+        generate(*sys.argv[2:5], sys.argv[5:], preload=sys.argv[1] == "--preload")
     else:
         main()

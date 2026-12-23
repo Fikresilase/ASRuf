@@ -1,4 +1,6 @@
 import os
+import hashlib
+from minio.error import S3Error
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -19,6 +21,8 @@ async def lifespan(app):
             status text DEFAULT 'Queued', created timestamptz DEFAULT now(),
             version int DEFAULT 0, cleaned boolean DEFAULT false)""")
         conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS enhanced boolean DEFAULT false")
+        conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS fingerprint text")
+        conn.execute("CREATE INDEX IF NOT EXISTS jobs_audio ON jobs(fingerprint,language)")
         conn.execute("""CREATE TABLE IF NOT EXISTS translations (
             job uuid REFERENCES jobs(id) ON DELETE CASCADE, source int, target text,
             status text DEFAULT 'Queued', version int DEFAULT 0, refined boolean DEFAULT false,
@@ -60,18 +64,22 @@ def upload(language: Annotated[str, Form()], file: UploadFile):
     if not file.size or file.size > 90 * 1024**2:
         raise HTTPException(413, "Choose a nonempty recording up to 90 MB.")
     uid = uuid4()
+    fingerprint = "audio-v2:" + hashlib.file_digest(file.file, "sha256").hexdigest()
+    file.file.seek(0)
     storage().put_object(BUCKET, f"{uid}/original", file.file, file.size)
     with db() as conn:
-        return conn.execute(
-            "INSERT INTO jobs(id,name,language) VALUES(%s,%s,%s) RETURNING *",
-            (uid, file.filename, language),
+        row = conn.execute(
+            "INSERT INTO jobs(id,name,language,fingerprint) VALUES(%s,%s,%s,%s) RETURNING *",
+            (uid, file.filename, language, fingerprint),
         ).fetchone()
+        row.pop("fingerprint")
+        return row
 
 
 @app.get("/jobs")
 def jobs():
     with db() as conn:
-        return conn.execute("SELECT * FROM jobs ORDER BY created DESC").fetchall()
+        return conn.execute("SELECT id,name,language,status,created,version,cleaned,enhanced FROM jobs ORDER BY created DESC").fetchall()
 
 
 @app.get("/jobs/{uid}")
@@ -80,6 +88,13 @@ def document(uid: UUID):
         row = conn.execute("SELECT * FROM jobs WHERE id=%s", (uid,)).fetchone()
     if not row:
         raise HTTPException(404, "Recording missing.")
+    row.pop("fingerprint", None)
+    if row["status"] in ("Transcribing", "Proofreading"):
+        try:
+            row["preview"] = get(f"{uid}/preview")
+        except S3Error as exc:
+            if exc.code != "NoSuchKey":
+                raise
     if row["status"] == "Ready":
         row["turns"] = [
             {key: turn[key] for key in ("start", "speaker", "html", "translations") if key in turn}

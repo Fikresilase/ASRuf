@@ -156,7 +156,18 @@ export default function Review({
                 <span aria-hidden="true" />
                 {stage}…
               </div>
-              <div aria-hidden="true" className="skeleton">
+              {job?.preview?.length ? (
+                <div aria-label="Preliminary transcript">
+                  {job.preview.map((turn, index) => (
+                    <section key={index}>
+                      <button onClick={() => wave.current?.setTime(turn.start)}>
+                        {stamp(turn.start)} · {turn.speaker}
+                      </button>
+                      <p dir="auto">{turn.text}</p>
+                    </section>
+                  ))}
+                </div>
+              ) : <div aria-hidden="true" className="skeleton">
                 {[0, 1, 2].map((i) => (
                   <div key={i}>
                     <i />
@@ -164,7 +175,7 @@ export default function Review({
                     <i />
                   </div>
                 ))}
-              </div>
+              </div>}
             </>
           )}
         </section>

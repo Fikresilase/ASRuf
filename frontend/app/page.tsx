@@ -131,6 +131,10 @@ export default function Home() {
         .then((r) => {
           if (live) {
             list(r);
+            const current = r.find((item: Job) => item.id === doc?.id);
+            if (current?.enhanced && !doc?.enhanced) {
+              open(prev => prev && prev.id === current.id ? { ...prev, enhanced: true } : prev);
+            }
             connected(true);
           }
         })
@@ -143,7 +147,7 @@ export default function Home() {
       live = false;
       clearInterval(timer);
     };
-  }, [signed]);
+  }, [signed, doc?.id, doc?.enhanced]);
   async function submit() {
     if (!file || !lang) return;
     const data = new FormData();

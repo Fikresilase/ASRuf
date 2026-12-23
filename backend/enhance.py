@@ -1,5 +1,7 @@
 """Time-preserving call preprocessing. No generated high frequencies enter ASR."""
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 import subprocess
 from contextlib import chdir
 from contextlib import contextmanager
@@ -11,6 +13,7 @@ from scipy.signal import resample_poly
 from audio_models import GAN, ROOT, SE, SR, SS
 
 RATE = 16000
+MODEL_INIT = Lock()
 
 
 def opening_tone(x):
@@ -56,7 +59,8 @@ def moss(name):
     from clearvoice.networks import SpeechModel, decode_one_audio
 
     task = {SS: "speech_separation", SR: "speech_super_resolution"}.get(name, "speech_enhancement")
-    with chdir(ROOT), visible_device(SpeechModel):
+    # ClearVoice configures process-wide paths and device selection at startup.
+    with MODEL_INIT, chdir(ROOT), visible_device(SpeechModel):
         net = ClearVoice(task, [name]).models[0]
 
     @torch.no_grad()
@@ -122,7 +126,7 @@ def enhance(wav, folder):
     clean = folder / "filtered.wav"
     render(folder / "wide.wav", clean, ",".join(filters), 48000)
     target = folder / "selected.wav"
-    with sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
+    with ThreadPoolExecutor(max_workers=2) as pool, sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
         models = {}
         frames = sf.info(wav).frames
         for start in range(0, frames, 12 * RATE):
@@ -136,12 +140,18 @@ def enhance(wav, folder):
             x = resample_poly(wide, 1, 3)
             candidates = {}
             if len(x) >= RATE and rms(x) > 0.0001:
+                tasks = {}
                 for name in (SE, GAN):
                     try:
                         if name not in models:
                             models[name] = moss(name)
                         run = models[name]
-                        y = run(wide) if name == SE else run(x)
+                        tasks[name] = pool.submit(run, wide if name == SE else x)
+                    except Exception:
+                        logging.exception("Cannot load %s", name)
+                for name, task in tasks.items():
+                    try:
+                        y = task.result()
                         candidates[name] = resample_poly(y, 1, 3) if name == SE else y
                     except Exception:
                         logging.exception("Skipping %s", name)
@@ -155,12 +165,12 @@ def enhance(wav, folder):
     return result
 
 
-def playback(wav, folder):
+def playback(wav, folder, preloaded=None):
     # Restoration is a listening aid only. Keep it separate from recognition.
     out = folder / "enhanced.mp3"
     restored = folder / "restored.wav"
     try:
-        run = moss(SR)
+        run = preloaded.result() if preloaded else moss(SR)
         with sf.SoundFile(wav) as src, sf.SoundFile(restored, "w", 48000, 1) as dst:
             for start in range(0, len(src), RATE * 10):
                 src.seek(max(0, start - RATE))
@@ -210,10 +220,12 @@ def isolate(wav, turns, device, folder):
     if not pairs:
         return {}
     import wesep
-    extractor = wesep.load_model_local(str(ROOT / "wesep"))
-    extractor.set_device(device)
-    extractor.set_vad(False)
-    separate = moss(SS)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        separator = pool.submit(moss, SS)
+        extractor = wesep.load_model_local(str(ROOT / "wesep"))
+        extractor.set_device(device)
+        extractor.set_vad(False)
+        separate = separator.result()
     edits = {}
     with sf.SoundFile(wav) as src:
         def read(start, length):

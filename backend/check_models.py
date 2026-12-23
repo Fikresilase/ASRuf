@@ -21,7 +21,7 @@ def check(path):
         print("Detected turns", len(list(spans(segments))))
     else:
         lang = sys.argv[2]
-        text = recognizer(lang, "cuda")(audio[:320000])
+        text = recognizer(lang, "cuda")([audio[:320000]])[0]
         print(lang, "decoded characters", len(text), flush=True)
 
 

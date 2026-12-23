@@ -49,13 +49,14 @@ def available_gib():
 
 
 def inference(*args):
-    """One local inference child at a time across both ASRuf containers."""
+    """Allow the two services to overlap with enough memory, serialize under pressure."""
     import subprocess
     import sys
     import time
 
     with db() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(17053)")
+        lock = "pg_advisory_xact_lock_shared" if available_gib() >= 16 else "pg_advisory_xact_lock"
+        conn.execute(f"SELECT {lock}(17053)")
         if available_gib() < 6:
             print("Waiting for at least 6 GiB of available memory", flush=True)
             while available_gib() < 6:

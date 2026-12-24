@@ -64,7 +64,7 @@ def upload(language: Annotated[str, Form()], file: UploadFile):
     if not file.size or file.size > 90 * 1024**2:
         raise HTTPException(413, "Choose a nonempty recording up to 90 MB.")
     uid = uuid4()
-    fingerprint = "audio-v3:" + hashlib.file_digest(file.file, "sha256").hexdigest()
+    fingerprint = "audio-v4:" + hashlib.file_digest(file.file, "sha256").hexdigest()
     file.file.seek(0)
     storage().put_object(BUCKET, f"{uid}/original", file.file, file.size)
     with db() as conn:

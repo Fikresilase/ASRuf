@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from time import perf_counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -251,6 +252,28 @@ def process(uid, lang, folder, device):
         run_call(uid, lang, folder, device, pool)
 
 
+def recognition_batches(clips, windows):
+    # Start with the first clear clips. Group later clips of similar duration
+    # in bounded blocks, deferring only those that require separated audio.
+    for base in range(0, len(clips), 30):
+        clear, mixed = [], []
+        for i in range(base, min(base+30, len(clips))):
+            start, size, _ = clips[i]
+            overlaps = any(start < b and start+size > a for a,b in windows)
+            (mixed if overlaps else clear).append(i)
+        order = clear[:6] + sorted(clear[6:], key=lambda i: clips[i][1]) + mixed
+        batch, total = [], 0
+        for i in order:
+            size = clips[i][1]
+            if batch and (len(batch) == 6 or total+size > 32*16000):
+                yield batch
+                batch, total = [], 0
+            batch.append(i)
+            total += size
+        if batch:
+            yield batch
+
+
 def run_call(uid, lang, folder, device, pool):
     import soundfile as sf
     import torch
@@ -258,36 +281,21 @@ def run_call(uid, lang, folder, device, pool):
     client = storage()
     source, wav, mp3 = [folder / name for name in ("source", "mono.wav", "audio.mp3")]
     client.fget_object(BUCKET, f"{uid}/original", str(source))
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-format_whitelist",
-            "wav,mp3,flac,ogg,mov,mp4,m4a,3gp,3g2,mj2,aac",
-            "-i",
-            str(source),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            str(wav),
-            "-vn",
-            "-ac",
-            "1",
-            "-b:a",
-            "64k",
-            str(mp3),
-        ],
-        check=True,
-        timeout=600,
-    )
-    client.fput_object(
-        BUCKET, f"{uid}/playback.mp3", str(mp3), content_type="audio/mpeg"
-    )
+    # Probe actual audio, not the user-provided extension.
+    try:
+        copy_mp3 = sf.info(source).format == "MP3"
+    except RuntimeError:
+        copy_mp3 = False
+    playback_args = ["-c:a", "copy"] if copy_mp3 else ["-ac", "1", "-b:a", "64k"]
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-format_whitelist", "wav,mp3,flac,ogg,mov,mp4,m4a,3gp,3g2,mj2,aac",
+        "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", str(wav),
+        "-vn", "-map_metadata", "-1", *playback_args, str(mp3),
+    ], check=True, timeout=600)
+    print(f"Job {uid}: MP3 stream copy={copy_mp3}", flush=True)
+    playback_upload = pool.submit(client.fput_object, BUCKET, f"{uid}/playback.mp3",
+                                  str(mp3), content_type="audio/mpeg")
     if device == "cuda":
         # Create the primary context before NeMo consumes host memory on GB10.
         free, _ = torch.cuda.mem_get_info()
@@ -300,52 +308,73 @@ def run_call(uid, lang, folder, device, pool):
         wav = enhance.enhance(wav, folder)
     except Exception:
         logging.exception("Using original for recognition")
+    playback_upload.result()
     status(uid, "Separating speakers")
     model = speaker_model.result() if speaker_model else diarizer(device)
     decoder = pool.submit(load_decoder, lang) if preload and decoder_headroom() >= HEADROOM_GIB else None
     segments = sorted(spans(model.diarize(audio=[str(wav)], batch_size=1)[0]))
     print(f"Job {uid}: Isolating overlaps", flush=True)
-    edits = {}
-    try:
-        edits = enhance.isolate(wav, segments, device, folder)
-    except Exception:
-        logging.exception("Keeping mixed audio for overlapping speech")
+    def isolate():
+        try:
+            return enhance.isolate(wav, segments, device, folder)
+        except Exception:
+            logging.exception("Keeping mixed audio for overlapping speech")
+            return {}
+        finally:
+            print(f"Job {uid}: Overlap finished", flush=True)
+
+    windows = [(round(a*16000), round(b*16000)) for a,b,labels in enhance.overlaps(segments)
+               if len(labels) == 2 and b-a >= 0.4]
+    isolation = pool.submit(isolate) if windows else None
     status(uid, "Transcribing")
     loaded = decoder.result() if decoder else load_decoder(lang)
     trim_decoders(keep=lang)
     decode = recognizer(lang, device, loaded)
     print(f"Job {uid}: Decoder ready", flush=True)
-    speakers, turns, pending = {}, [], []
-
-    def flush():
-        if not pending:
-            return
-        texts = decode([item[2] for item in pending])
-        for (start, speaker, _), text in zip(pending, texts, strict=True):
-            if text.strip():
-                turns.append({"start": start / 16000, "speaker": speaker, "raw": text.strip()})
-        pending.clear()
-        if turns:
-            print(f"Job {uid}: preview turns={len(turns)}", flush=True)
-            put(f"{uid}/preview", [{"start": t["start"], "speaker": t["speaker"],
-                                    "text": t["raw"]} for t in turns])
-
+    speakers, clips = {}, []
     with sf.SoundFile(wav) as stream:
         for begin, end, label in segments:
-            speaker = speakers.setdefault(label, f"Speaker {len(speakers) + 1}")
-            start = int(begin * 16000)
+            speakers.setdefault(label, f"Speaker {len(speakers) + 1}")
+            start = max(0, int(begin * 16000))
             stop = min(len(stream), int(end * 16000))
-            while start < stop:
+            while stop - start >= 800:
+                size = min(stop-start, 20*16000)
+                clips.append((start, size, label))
+                start += size
+        results = {}
+        cursor, turns = 0, []
+        for batch in recognition_batches(clips, windows):
+            samples = []
+            for index in batch:
+                start, size, label = clips[index]
                 stream.seek(start)
-                clip = stream.read(min(stop - start, 20 * 16000), dtype="float32")
-                if len(clip) < 800:
-                    break
-                enhance.apply_stems(clip, start, edits.get(label, ()))
-                pending.append((start, speaker, clip))
-                if len(pending) >= 6 or sum(len(t[2]) for t in pending) >= 32 * 16000:
-                    flush()
-                start += len(clip)
-    flush()
+                clip = stream.read(size, dtype="float32")
+                if isolation and any(start < right and start+size > left for left,right in windows):
+                    enhance.apply_stems(clip, start, isolation.result().get(label, ()))
+                samples.append(clip)
+            before = perf_counter()
+            if device == "cuda":
+                first, last = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                first.record()
+            texts = decode(samples)
+            if device == "cuda":
+                last.record()
+                last.synchronize()
+                print(f"ASR stream interval={first.elapsed_time(last):.1f}ms", flush=True)
+            print(f"ASR batch={len(batch)} max_samples={max(map(len,samples))} wall={perf_counter()-before:.3f}s", flush=True)
+            results.update(zip(batch, texts, strict=True))
+            # Only expose a complete prefix so previews never shift under edits.
+            previous = len(turns)
+            while cursor in results:
+                start, _, label = clips[cursor]
+                text = results.pop(cursor).strip()
+                if text:
+                    turns.append({"start": start / 16000, "speaker": speakers[label], "raw": text})
+                cursor += 1
+            if len(turns) > previous:
+                print(f"Job {uid}: preview turns={len(turns)}", flush=True)
+                put(f"{uid}/preview", [{"start": t["start"], "speaker": t["speaker"],
+                                        "text": t["raw"]} for t in turns])
     if not turns:
         raise ValueError("No speech detected")
     put(f"{uid}/raw", turns)
@@ -422,14 +451,19 @@ def warm(lang="am"):
     torch.cuda.mem_get_info()
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        noise = np.random.default_rng(0).normal(0, 0.05, 30 * 48000).astype("float32")
+        noise = np.random.default_rng(0).normal(0, 0.05, 60 * 48000).astype("float32")
         sf.write(folder / "mono.wav", noise[::3], 16000)
         # One model at a time: loading in parallel contends for the interpreter lock.
         enhance.playback(enhance.enhance(folder / "mono.wav", folder), folder, "cuda")
         diarizer("cuda").diarize(audio=[str(folder / "mono.wav")], batch_size=1)
-        recognizer(lang, "cuda", load_decoder(lang))([noise[::3]])
-        enhance.separator("cuda")
-        enhance.extractor_model("cuda")
+        decode = recognizer(lang, "cuda", load_decoder(lang))
+        decode([noise[:n].copy() for n in (8000, 16000, 24000, 32000, 48000, 64000)])
+        with torch.no_grad():
+            mix = torch.from_numpy(noise[:16000][None])
+            enhance.separator("cuda")(mix.cuda())
+            enhance.extractor_model("cuda").extract_speech_from_pcm(
+                mix, 16000, torch.from_numpy(noise[16000:80000][None]), 16000)
+        torch.cuda.empty_cache()
     print("Models warm", flush=True)
 
 

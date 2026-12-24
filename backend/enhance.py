@@ -1,5 +1,7 @@
 """Time-preserving call preprocessing. No generated high frequencies enter ASR."""
 import logging
+from concurrent.futures import ThreadPoolExecutor, wait
+from time import perf_counter
 import subprocess
 from functools import cache
 
@@ -40,7 +42,7 @@ def fit(x, n):
 
 
 @cache
-def denoiser():
+def denoiser(slot):
     import sherpa_onnx
     config = sherpa_onnx.OfflineSpeechDenoiserConfig()
     config.model.dpdfnet.model = str(ROOT / "fast-t1-v1.onnx")
@@ -61,7 +63,7 @@ def separator(device):
 
 
 @cache
-def vad_model():
+def vad_model(slot):
     from silero_vad import load_silero_vad
 
     return load_silero_vad()
@@ -120,8 +122,19 @@ def render(src, dst, filters, rate):
                    check=True, timeout=600)
 
 
+CLEANERS = ThreadPoolExecutor(max_workers=5)
+
+
+def clean_chunk(slot, x):
+    # Each slot owns its recurrent VAD and ONNX session.
+    model, vad = denoiser(slot), vad_model(slot)
+    if len(x) < RATE or rms(x) <= 0.0001:
+        return "original", x
+    y = fit(model.run(x, RATE).samples, len(x))
+    return choose(x, {"Fast-DPDFNet": y}, vad)
+
+
 def enhance(wav, folder):
-    vad = vad_model()
     tone = opening_tone(sf.read(wav, frames=32000, dtype="float32")[0])
     filters = ["highpass=f=65", "adeclick=t=4"]
     if tone:
@@ -130,20 +143,23 @@ def enhance(wav, folder):
     render(wav, clean, ",".join(filters), RATE)
     target = folder / "selected.wav"
     with sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
-        model = denoiser()
         frames = sf.info(wav).frames
-        for start in range(0, frames, 12 * RATE):
-            # One second of context on both sides, discarded after processing.
-            src.seek(max(0, start - RATE))
-            left = min(start, RATE)
-            n = min(left + 13 * RATE, frames - start + left)
-            x = src.read(n, dtype="float32")
-            candidates = {}
-            if len(x) >= RATE and rms(x) > 0.0001:
-                candidates["Fast-DPDFNet"] = fit(model.run(x, RATE).samples, len(x))
-            name, y = choose(x, candidates, vad)
-            print("Audio selection", start // RATE, name, flush=True)
-            dst.write(np.clip(y[left:left+12*RATE], -1, 1))
+        starts = range(0, frames, 12 * RATE)
+        for offset in range(0, len(starts), 5):
+            jobs = []
+            try:
+                for slot, start in enumerate(starts[offset:offset+5]):
+                    left = min(start, RATE)
+                    src.seek(start - left)
+                    x = src.read(left + 13 * RATE, dtype="float32")
+                    jobs.append((start, left, CLEANERS.submit(clean_chunk, slot, x)))
+                for start, left, job in jobs:
+                    name, y = job.result()
+                    print("Audio selection", start // RATE, name, flush=True)
+                    dst.write(np.clip(y[left:left+12*RATE], -1, 1))
+            finally:
+                # Drain outstanding work before reusing a slot after a failed chunk.
+                wait([job for _, _, job in jobs])
     result = folder / "enhanced.wav"
     render(target, result, "dynaudnorm=f=250:g=9:m=5:p=0.9", RATE)
     if sf.info(result).frames != sf.info(wav).frames:
@@ -222,8 +238,10 @@ def isolate(wav, turns, device, folder):
                 x = read(start, min(8*RATE, round(b*RATE)-start))
                 if len(x) < 6400 or rms(x) < 0.0001:
                     continue
+                before = perf_counter()
                 out = separate(torch.from_numpy(x[None]).to(device))[0].cpu().numpy()
                 stems = [fit(z, len(x)) for z in out]
+                split = perf_counter()
                 matches = []
                 for speaker in labels:
                     length, pos = references[speaker]
@@ -238,6 +256,7 @@ def isolate(wav, turns, device, folder):
                     if max(scores) < 0.45 or abs(scores[0]-scores[1]) < 0.15:
                         break
                     matches.append(int(np.argmax(scores)))
+                print(f"ConvTasNet={split-before:.3f}s WeSep={perf_counter()-split:.3f}s", flush=True)
                 if len(set(matches)) != 2:
                     continue
                 for speaker, index in zip(labels, matches):

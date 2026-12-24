@@ -7,6 +7,17 @@ from fastapi.testclient import TestClient
 from worker import guard
 
 
+def test_recognition_batches():
+    from worker import recognition_batches
+    clips = [(i*320000, (i%10+1)*16000, "A") for i in range(67)]
+    batches = list(recognition_batches(clips, [(320000, 325000)]))
+    assert batches[0] == [0, 2, 3, 4, 5, 6]
+    assert sorted(i for batch in batches for i in batch) == list(range(len(clips)))
+    for batch in batches:
+        assert len(batch) <= 6
+        assert sum(clips[i][1] for i in batch) <= 32*16000
+
+
 def test_proofreading_batches_and_preserves_fragments(monkeypatch):
     import worker
     from unittest.mock import Mock

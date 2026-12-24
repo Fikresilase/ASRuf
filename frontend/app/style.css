@@ -60,25 +60,80 @@ main {
 .signal i:nth-child(n + 53) {
   background: #95c8ba;
 }
-.login form {
+.login > button {
+  margin: 12px auto;
+}
+.modal {
+  width: min(390px, 92vw);
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: white;
+  color: inherit;
+  box-shadow: 0 24px 70px rgb(8 34 36 / 0.3);
+  animation: modal-in 0.18s ease-out;
+}
+.modal::backdrop {
+  background: rgb(8 30 32 / 0.45);
+  backdrop-filter: blur(5px);
+}
+.modal form {
+  position: relative;
   display: grid;
   gap: 16px;
-  max-width: 320px;
-  margin: 32px auto 0;
+  padding: 32px 30px 30px;
   text-align: left;
 }
-.login label {
+.modal form > svg {
+  justify-self: center;
+  color: #006d5d;
+}
+.modal h2 {
+  margin: -6px 0 6px;
+  text-align: center;
+}
+.modal label {
   display: grid;
   gap: 6px;
+  font-weight: 700;
 }
-.login input {
+.modal input {
   font: inherit;
+  font-weight: 400;
   padding: 11px 13px;
   border: 1px solid #c9d8d4;
-  border-radius: 8px;
+  border-radius: 9px;
 }
-.login button {
-  margin: 12px auto;
+.modal input:focus {
+  outline: 2px solid #008472;
+  outline-offset: 1px;
+}
+.modal p {
+  margin: 0;
+}
+.modal button.primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.modal .close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  padding: 7px;
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal {
+    animation: none;
+  }
 }
 small {
   font-weight: 800;

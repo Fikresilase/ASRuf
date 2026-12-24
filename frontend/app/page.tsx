@@ -9,6 +9,7 @@ import {
   LogOut,
   PanelLeft,
   Plus,
+  X,
 } from "lucide-react";
 import Review from "./review";
 import { appHost, request, session, languages, sample, type Job } from "./api";
@@ -303,7 +304,7 @@ export default function Home() {
           </button>
         )}
       </header>
-      {error && (
+      {error && !asking && (
         <p role="alert">
           {error} <button onClick={() => warn("")}>Dismiss</button>
         </p>
@@ -333,29 +334,56 @@ export default function Home() {
           <p>
             Turn call recordings into editable transcripts in five languages.
           </p>
-          {!asking ? (
-            <button className="primary" onClick={() => ask(true)}>
-              Log in <ArrowRight />
-            </button>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                enter(new FormData(e.currentTarget));
+          <button className="primary" aria-haspopup="dialog" onClick={() => ask(true)}>
+            Log in <ArrowRight />
+          </button>
+          {asking && (
+            <dialog
+              className="modal"
+              aria-labelledby="signin-title"
+              ref={(d) => {
+                if (d && !d.open) {
+                  d.showModal();
+                  d.querySelector("input")?.focus();
+                }
               }}
+              onClose={() => {
+                ask(false);
+                warn("");
+              }}
+              // Only the backdrop: clicks inside land on the form, which fills the dialog.
+              onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
             >
-              <label>
-                Username
-                <input name="username" autoFocus autoComplete="username" required maxLength={200} />
-              </label>
-              <label>
-                Password
-                <input name="password" type="password" autoComplete="current-password" required maxLength={200} />
-              </label>
-              <button className="primary" disabled={busy}>
-                {busy ? "Signing in…" : "Sign in"} <ArrowRight />
-              </button>
-            </form>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  enter(new FormData(e.currentTarget));
+                }}
+              >
+                <button
+                  type="button"
+                  className="close"
+                  aria-label="Close"
+                  onClick={(e) => e.currentTarget.closest("dialog")?.close()}
+                >
+                  <X />
+                </button>
+                <AudioLines size={30} />
+                <h2 id="signin-title">Sign in to ASRuf</h2>
+                <label>
+                  Username
+                  <input name="username" autoComplete="username" required maxLength={200} />
+                </label>
+                <label>
+                  Password
+                  <input name="password" type="password" autoComplete="current-password" required maxLength={200} />
+                </label>
+                {error && <p role="alert">{error}</p>}
+                <button className="primary" disabled={busy}>
+                  {busy ? "Signing in…" : "Sign in"} <ArrowRight />
+                </button>
+              </form>
+            </dialog>
           )}
         </main>
       ) : loading ? (

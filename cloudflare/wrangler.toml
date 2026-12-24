@@ -1,0 +1,8 @@
+name = "asruf"
+main = "asruf-worker.js"
+compatibility_date = "2026-12-24"
+workers_dev = true
+
+[[vpc_services]]
+binding = "ASRUF_GATEWAY"
+service_id = "01a2795c-e4ee-7e91-b15f-891f34787e01"

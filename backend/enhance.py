@@ -1,19 +1,16 @@
 """Time-preserving call preprocessing. No generated high frequencies enter ASR."""
 import logging
-from threading import Lock
 import subprocess
-from contextlib import chdir
-from contextlib import contextmanager
 from functools import cache
 
 import numpy as np
 import soundfile as sf
 import torch
 from scipy.signal import resample_poly
-from audio_models import GAN, ROOT, SE, SR, SS
+from audio_models import ROOT
 
 RATE = 16000
-MODEL_INIT = Lock()
+
 
 
 def opening_tone(x):
@@ -42,35 +39,25 @@ def fit(x, n):
     return np.pad(x[:n], (0, max(0, n - len(x))))
 
 
-@contextmanager
-def visible_device(model):
-    # ClearVoice parses nvidia-smi free VRAM, which is unavailable on GB10.
-    # Each inference child is single-job and sees only its assigned devices.
-    original = model.get_free_gpu
-    try:
-        model.get_free_gpu = lambda self: 0
-        yield
-    finally:
-        model.get_free_gpu = original
+@cache
+def denoiser():
+    import sherpa_onnx
+    config = sherpa_onnx.OfflineSpeechDenoiserConfig()
+    config.model.dpdfnet.model = str(ROOT / "fast-t1-v1.onnx")
+    return sherpa_onnx.OfflineSpeechDenoiser(config)
 
 
 @cache
-def moss(name):
-    from clearvoice import ClearVoice
-    from clearvoice.networks import SpeechModel, decode_one_audio
+def restorer(device):
+    from LavaSR.enhancer.enhancer import LavaBWE
+    return LavaBWE(str(ROOT / "lava/enhancer_v2"), device=device)
 
-    task = {SS: "speech_separation", SR: "speech_super_resolution"}.get(name, "speech_enhancement")
-    # ClearVoice configures process-wide paths and device selection at startup.
-    with MODEL_INIT, chdir(ROOT), visible_device(SpeechModel):
-        net = ClearVoice(task, [name]).models[0]
 
-    @torch.no_grad()
-    def run(x):
-        raw = decode_one_audio(net.model, net.device, x[None, :].copy(), net.args)
-        if name == SS:
-            return [fit(y[:len(x)], len(x)) for y in raw]
-        return fit(raw, len(x))
-    return run
+@cache
+def separator(device):
+    from asteroid.models import ConvTasNet
+    checkpoint = torch.load(ROOT / "tasnet/pytorch_model.bin", map_location="cpu", weights_only=True)
+    return ConvTasNet.from_pretrained(checkpoint).eval().to(device)
 
 
 @cache
@@ -88,11 +75,6 @@ def extractor_model(device):
     extractor.set_device(device)
     extractor.set_vad(False)
     return extractor
-
-
-def same_length(run, x, n):
-    """Pad to one input length: the GPU spends seconds preparing each new shape."""
-    return run(np.pad(x, (0, n - len(x))))[:len(x)]
 
 
 def speech_mask(vad, audio):
@@ -140,39 +122,25 @@ def render(src, dst, filters, rate):
 
 def enhance(wav, folder):
     vad = vad_model()
-    # The 48K cleaner dithers randomly. Seed it so a recording always reads the same.
-    torch.manual_seed(0)
     tone = opening_tone(sf.read(wav, frames=32000, dtype="float32")[0])
     filters = ["highpass=f=65", "adeclick=t=4"]
     if tone:
         filters.insert(0, f"bandreject=f={tone}:t=h:w=40:enable='lt(t,2)'")
     clean = folder / "filtered.wav"
-    render(folder / "wide.wav", clean, ",".join(filters), 48000)
+    render(wav, clean, ",".join(filters), RATE)
     target = folder / "selected.wav"
     with sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
-        models = {}
+        model = denoiser()
         frames = sf.info(wav).frames
         for start in range(0, frames, 12 * RATE):
             # One second of context on both sides, discarded after processing.
-            src.seek(3 * max(0, start - RATE))
+            src.seek(max(0, start - RATE))
             left = min(start, RATE)
             n = min(left + 13 * RATE, frames - start + left)
-            wide = src.read(3*n, dtype="float32")
-            if len(wide) < 3*n:
-                wide = np.pad(wide, (0, 3*n-len(wide)))
-            x = resample_poly(wide, 1, 3)
+            x = src.read(n, dtype="float32")
             candidates = {}
             if len(x) >= RATE and rms(x) > 0.0001:
-                # One at a time: side by side the two models stall each other on the GPU.
-                for name in (SE, GAN):
-                    try:
-                        if name not in models:
-                            models[name] = moss(name)
-                        y = (same_length(models[name], wide, 14 * 48000) if name == SE
-                             else same_length(models[name], x, 14 * RATE))
-                        candidates[name] = resample_poly(y, 1, 3) if name == SE else y
-                    except Exception:
-                        logging.exception("Skipping %s", name)
+                candidates["Fast-DPDFNet"] = fit(model.run(x, RATE).samples, len(x))
             name, y = choose(x, candidates, vad)
             print("Audio selection", start // RATE, name, flush=True)
             dst.write(np.clip(y[left:left+12*RATE], -1, 1))
@@ -183,12 +151,12 @@ def enhance(wav, folder):
     return result
 
 
-def playback(wav, folder, preloaded=None):
+def playback(wav, folder, device):
     # Restoration is a listening aid only. Keep it separate from recognition.
     out = folder / "enhanced.mp3"
     restored = folder / "restored.wav"
     try:
-        run = preloaded.result() if preloaded else moss(SR)
+        run = restorer(device)
         with sf.SoundFile(wav) as src, sf.SoundFile(restored, "w", 48000, 1) as dst:
             for start in range(0, len(src), RATE * 10):
                 src.seek(max(0, start - RATE))
@@ -196,10 +164,13 @@ def playback(wav, folder, preloaded=None):
                 x = src.read(left + RATE * 11, dtype="float32")
                 high = resample_poly(x, 3, 1)
                 if len(x) >= RATE and rms(x) > 0.0001:
-                    y = same_length(run, high, 12 * 48000 + 1024)
+                    batch = np.pad(high, (0, 12 * 48000 - len(high)))
+                    y = run.infer(torch.from_numpy(batch[None])).cpu().numpy()
+                    y = fit(y, len(batch))[:len(high)]
                     high = 0.65 * high + 0.35 * y * rms(high) / rms(y)
                 dst.write(high[3*left:3*left+480000])
         render(restored, out, "anull", 48000)
+        print("LavaSR v2 playback encoded", flush=True)
     except Exception:
         logging.exception("Using enhanced playback without bandwidth extension")
         render(wav, out, "anull", RATE)
@@ -227,7 +198,7 @@ def overlaps(turns):
 
 @torch.no_grad()
 def isolate(wav, turns, device, folder):
-    """Use WeSep as a speaker reference to assign unordered MossFormer stems."""
+    """Use WeSep as a speaker reference to assign unordered Conv-TasNet stems."""
     intervals = list(overlaps(turns))
     references = {}
     for a, b, labels in intervals:
@@ -238,7 +209,8 @@ def isolate(wav, turns, device, folder):
     if not pairs:
         return {}
     extractor = extractor_model(device)
-    separate = moss(SS)
+    separate = separator(device)
+    print(f"Conv-TasNet overlap windows={len(pairs)}", flush=True)
     edits = {}
     with sf.SoundFile(wav) as src:
         def read(start, length):
@@ -250,7 +222,8 @@ def isolate(wav, turns, device, folder):
                 x = read(start, min(8*RATE, round(b*RATE)-start))
                 if len(x) < 6400 or rms(x) < 0.0001:
                     continue
-                stems = separate(x)
+                out = separate(torch.from_numpy(x[None]).to(device))[0].cpu().numpy()
+                stems = [fit(z, len(x)) for z in out]
                 matches = []
                 for speaker in labels:
                     length, pos = references[speaker]
@@ -271,6 +244,7 @@ def isolate(wav, turns, device, folder):
                     path = folder / f"stem-{start}-{index}.wav"
                     sf.write(path, stems[index], RATE)
                     edits.setdefault(speaker, []).append((start, len(x), path))
+    print(f"Matched overlap windows={sum(map(len, edits.values())) // 2}", flush=True)
     return edits
 
 

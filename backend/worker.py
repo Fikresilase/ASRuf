@@ -234,10 +234,10 @@ def spans(segments):
         yield float(start), float(end), label
 
 
-def restore(uid, wav, folder, preloaded):
+def restore(uid, wav, folder, device):
     import enhance
     try:
-        listening = enhance.playback(wav, folder, preloaded)
+        listening = enhance.playback(wav, folder, device)
         storage().fput_object(BUCKET, f"{uid}/enhanced.mp3", str(listening), content_type="audio/mpeg")
         with db() as conn:
             conn.execute("UPDATE jobs SET enhanced=true WHERE id=%s", (uid,))
@@ -275,7 +275,6 @@ def run_call(uid, lang, folder, device, pool):
             "-ar",
             "16000",
             str(wav),
-            "-vn", "-ac", "1", "-ar", "48000", str(folder / "wide.wav"),
             "-vn",
             "-ac",
             "1",
@@ -316,7 +315,6 @@ def run_call(uid, lang, folder, device, pool):
     trim_decoders(keep=lang)
     decode = recognizer(lang, device, loaded)
     print(f"Job {uid}: Decoder ready", flush=True)
-    restoration = pool.submit(enhance.moss, enhance.SR) if preload and wav.name == "enhanced.wav" else None
     speakers, turns, pending = {}, [], []
 
     def flush():
@@ -353,7 +351,7 @@ def run_call(uid, lang, folder, device, pool):
     put(f"{uid}/raw", turns)
     if wav.name == "enhanced.wav":
         print(f"Job {uid}: Restoring playback", flush=True)
-        pool.submit(restore, uid, wav, folder, restoration)
+        pool.submit(restore, uid, wav, folder, device)
     proofread(uid, lang)
 
 
@@ -425,13 +423,12 @@ def warm(lang="am"):
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         noise = np.random.default_rng(0).normal(0, 0.05, 30 * 48000).astype("float32")
-        sf.write(folder / "wide.wav", noise, 48000)
         sf.write(folder / "mono.wav", noise[::3], 16000)
         # One model at a time: loading in parallel contends for the interpreter lock.
-        enhance.playback(enhance.enhance(folder / "mono.wav", folder), folder)
+        enhance.playback(enhance.enhance(folder / "mono.wav", folder), folder, "cuda")
         diarizer("cuda").diarize(audio=[str(folder / "mono.wav")], batch_size=1)
         recognizer(lang, "cuda", load_decoder(lang))([noise[::3]])
-        enhance.moss(enhance.SS)
+        enhance.separator("cuda")
         enhance.extractor_model("cuda")
     print("Models warm", flush=True)
 

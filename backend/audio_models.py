@@ -2,30 +2,25 @@
 from pathlib import Path
 import os
 
-SE = "MossFormer2_SE_48K"
-GAN = "MossFormerGAN_SE_16K"
-SR = "MossFormer2_SR_48K"
-SS = "MossFormer2_SS_16K"
-REVISIONS = {
-    SE: "eff8c97925c8bec812af707814b3e5d777fd4503",
-    GAN: "dcb1b20e1e44d435090072ab9b223c792ea1f624",
-    SR: "39eb1f25ea84f5e0315ade9ac0070fff216fc690",
-    SS: "407cb030cd66340918ebb6c8cc63b18f8592cdbe",
-}
 ROOT = Path(os.environ.get("HF_HOME", "/models")) / "audio"
 
 
 def download():
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download, snapshot_download
+    from fast_dpdfnet import optimize_t1_onnx
 
-    for name, revision in REVISIONS.items():
-        print("Caching", name, flush=True)
-        snapshot_download(
-            f"alibabasglab/{name}", revision=revision,
-            local_dir=ROOT / "checkpoints" / name,
-            allow_patterns=["last_best_checkpoint", "last_best_checkpoint.pt",
-                            "last_best_checkpoint_g.pt", "last_best_checkpoint_m.pt"],
-        )
+    ROOT.mkdir(parents=True, exist_ok=True)
+    graph = ROOT / "fast-t1-v1.onnx"
+    if not graph.exists():
+        base = hf_hub_download("Ceva-IP/DPDFNet", "onnx/baseline.onnx",
+                               revision="dd6818d00f50c836fed43a6243ebe49116de5964")
+        temp = graph.with_suffix(".tmp.onnx")
+        optimize_t1_onnx(base, temp)
+        temp.replace(graph)
+    snapshot_download("YatharthS/LavaSR", revision="b98dc8be472da45ab7b6346ad7997e1dfeb5911d",
+                      allow_patterns=["enhancer_v2/*"], local_dir=ROOT / "lava")
+    hf_hub_download("JorisCos/ConvTasNet_Libri2Mix_sepclean_16k", "pytorch_model.bin",
+                    revision="e1ef95ab7a037950f3a606b9a56760cf94701d3d", local_dir=ROOT / "tasnet")
     download_wesep()
 
 

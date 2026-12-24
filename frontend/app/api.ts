@@ -51,7 +51,7 @@ export async function request(path: string, options?: RequestInit) {
   if (response.status === 401) window.dispatchEvent(new Event("signed-out"));
   if (!response.ok)
     throw Error((await response.json()).detail || "Request failed");
-  return response.json();
+  return response.status === 204 ? undefined : response.json();
 }
 export async function session(method = "GET", body?: object): Promise<boolean> {
   const response = await fetch(api + "/session", {

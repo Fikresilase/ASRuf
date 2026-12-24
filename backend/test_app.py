@@ -324,9 +324,23 @@ def test_isolation_limits_and_deletion():
     for method, suffix, body in (("GET", "", None), ("GET", "/audio", None), ("PUT", "", turns),
                                  ("PUT", "/language", {"language": "am"}),
                                  ("POST", "/translations/en?source=0", None),
-                                 ("PUT", "/translations/en?source=0", turns)):
+                                 ("PUT", "/translations/en?source=0", turns),
+                                 ("PATCH", "", {"name": "stolen"}), ("DELETE", "", None)):
         assert client.request(method, f"/jobs/{uid}{suffix}", json=body, headers=session).status_code == 404, suffix
     assert uid not in client.get("/jobs", headers=session).text
+
+    # The website can rename and delete its own recordings.
+    with api.db() as conn:
+        own = conn.execute("INSERT INTO jobs(id,name,language) VALUES (gen_random_uuid(),'old','am') "
+                           "RETURNING id").fetchone()["id"]
+    assert client.patch(f"/jobs/{own}", json={"name": "  "}, headers=session).status_code == 422
+    assert client.patch(f"/jobs/{own}", json={"name": "x" * 201}, headers=session).status_code == 422
+    assert client.patch(f"/jobs/{own}", json={"name": " New "}, headers=session).json() == {"name": "New"}
+    assert client.get(f"/jobs/{own}", headers=session).json()["name"] == "New"
+    api.put(f"{own}/raw", [])
+    assert client.delete(f"/jobs/{own}", headers=session).status_code == 204
+    assert client.get(f"/jobs/{own}", headers=session).status_code == 404
+    assert not list(api.storage().list_objects(api.BUCKET, prefix=f"{own}/", recursive=True))
 
     # Results are reused inside one key's workspace only.
     for name in ("raw", "draft-0"):

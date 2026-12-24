@@ -10,6 +10,8 @@ import {
   PanelLeft,
   Plus,
   X,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import Review from "./review";
 import { appHost, request, session, languages, sample, type Job } from "./api";
@@ -35,7 +37,10 @@ export default function Home() {
     [lang, language] = useState("auto"),
     [busy, wait] = useState(false),
     [error, warn] = useState(""),
-    [asking, ask] = useState(false);
+    [asking, ask] = useState(false),
+    [chat, manage] = useState<{ job: Job; remove?: boolean }>(),
+    [note, explain] = useState(""),
+    [saving, save] = useState(false);
   useEffect(() => {
     if (!file) {
       setPreview("");
@@ -141,7 +146,40 @@ export default function Home() {
     window.addEventListener("signed-out", expired);
     return () => window.removeEventListener("signed-out", expired);
   }, [dirty]);
+  async function apply(form: FormData) {
+    if (!chat) return;
+    const { job, remove } = chat;
+    const name = String(form.get("name") ?? "").trim();
+    if (!remove && !name) return explain("Enter a title.");
+    save(true);
+    explain("");
+    try {
+      if (remove) {
+        await request("/" + job.id, { method: "DELETE" });
+        list((old) => old.filter((r) => r.id !== job.id));
+        if (doc?.id === job.id || uploadId === job.id) {
+          history.replaceState(null, "", "/");
+          setUploadId(undefined);
+          open(undefined);
+        }
+      } else {
+        await request("/" + job.id, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        list((old) => old.map((r) => (r.id === job.id ? { ...r, name } : r)));
+        open((current) => (current?.id === job.id ? { ...current, name } : current));
+      }
+      manage(undefined);
+    } catch (e) {
+      explain(e instanceof Error ? e.message : String(e));
+    } finally {
+      save(false);
+    }
+  }
   function leave() {
+    manage(undefined);
     open(undefined);
     setUploadId(undefined);
     ask(false);
@@ -232,17 +270,34 @@ export default function Home() {
             <nav aria-label="Transcription history">
               <h2>History</h2>
               {rows.map((r) => (
-                <button
-                  className="entry"
-                  key={r.id}
-                  title={r.name}
-                  aria-current={doc?.id === r.id ? "page" : undefined}
-                  disabled={blocked}
-                  onClick={() => navigate(r.id)}
-                >
-                  <span>{r.name}</span>
-                  {r.status !== "Ready" && <small>{r.status}</small>}
-                </button>
+                <div className="chat" key={r.id}>
+                  <button
+                    className="entry"
+                    title={r.name}
+                    aria-current={doc?.id === r.id ? "page" : undefined}
+                    disabled={blocked}
+                    onClick={() => navigate(r.id)}
+                  >
+                    <span>{r.name}</span>
+                    {r.status !== "Ready" && <small>{r.status}</small>}
+                  </button>
+                  <div className="actions">
+                    {[false, true].map((remove) => (
+                      <button
+                        key={String(remove)}
+                        aria-label={(remove ? "Delete " : "Rename ") + r.name}
+                        title={remove ? "Delete" : "Rename"}
+                        disabled={blocked}
+                        onClick={() => {
+                          explain("");
+                          manage({ job: r, remove });
+                        }}
+                      >
+                        {remove ? <Trash2 /> : <Pencil />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
               <button
                 className="entry"
@@ -272,6 +327,47 @@ export default function Home() {
             </button>
           </aside>
         </>
+      )}
+      {chat && (
+        <dialog
+          className="rename"
+          aria-labelledby="chat-title"
+          ref={(d) => {
+            if (d && !d.open) {
+              d.showModal();
+              d.querySelector("input")?.select();
+            }
+          }}
+          onClose={() => manage(undefined)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              apply(new FormData(e.currentTarget));
+            }}
+          >
+            <h2 id="chat-title">{chat.remove ? "Delete recording?" : "Rename recording"}</h2>
+            {chat.remove ? (
+              <p>
+                <b>{chat.job.name}</b>, its audio and its transcript will be permanently deleted. This cannot be undone.
+              </p>
+            ) : (
+              <label>
+                Title
+                <input name="name" defaultValue={chat.job.name} required maxLength={200} />
+              </label>
+            )}
+            {note && <p role="alert">{note}</p>}
+            <div className="row">
+              <button type="button" className="right" autoFocus={chat.remove} onClick={() => manage(undefined)}>
+                Cancel
+              </button>
+              <button className={chat.remove ? "primary danger" : "primary"} disabled={saving}>
+                {chat.remove ? "Delete" : "Save"}
+              </button>
+            </div>
+          </form>
+        </dialog>
       )}
       <header>
         {signed && (

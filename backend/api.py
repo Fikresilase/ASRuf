@@ -256,6 +256,32 @@ def choose_language(uid: UUID, choice: Choice, owner: Owner):
         return public(row)
 
 
+class Rename(BaseModel):
+    name: str = Field(max_length=200)
+
+
+@app.patch("/jobs/{uid}")
+def rename(uid: UUID, change: Rename, owner: Owner):
+    name = change.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a title.")
+    with db() as conn:
+        find(conn, uid, owner)
+        conn.execute("UPDATE jobs SET name=%s WHERE id=%s AND owner=%s", (name, uid, owner))
+    return {"name": name}
+
+
+@app.delete("/jobs/{uid}", status_code=204)
+def remove(uid: UUID, owner: Owner):
+    with db() as conn:
+        if not erase(conn, uid, owner):
+            raise HTTPException(404, "Recording missing.")
+    try:
+        purge(uid)
+    except Exception:
+        logging.exception("Files of %s will be removed by the next cleanup", uid)
+
+
 @app.get("/jobs/{uid}/audio")
 def audio(uid: UUID, owner: Owner, enhanced: bool = False):
     with db() as conn:
@@ -398,10 +424,4 @@ def set_transcription_language(uid: UUID, choice: Choice, owner: Owner):
 
 @app.delete("/v1/transcriptions/{uid}", status_code=204)
 def delete_transcription(uid: UUID, owner: Owner):
-    with db() as conn:
-        if not erase(conn, uid, owner):
-            raise HTTPException(404, "Recording missing.")
-    try:
-        purge(uid)
-    except Exception:
-        logging.exception("Files of %s will be removed by the next cleanup", uid)
+    remove(uid, owner)

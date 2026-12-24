@@ -144,6 +144,12 @@ def test_decoder_pressure(monkeypatch):
     monkeypatch.setattr(worker, "decoder_headroom", lambda: free)
     worker.trim_decoders(keep="om")
     assert list(worker.decoders) == ["om"]
+    worker.release_unused.reset_mock()
+    worker.trim_decoders()
+    worker.release_unused.assert_not_called()
+    free = 2
+    worker.trim_decoders()
+    assert not worker.decoders
 
 
 def test_bad_upload():

@@ -84,6 +84,7 @@ def model_path(lang):
 # One job at a time. Only trim between jobs or before loading its decoder.
 decoders = OrderedDict()
 HEADROOM_GIB = 12
+CRITICAL_GIB = 3
 
 
 def decoder_headroom():
@@ -104,7 +105,14 @@ def release_unused():
 
 
 def trim_decoders(keep=None):
-    if not decoders or decoder_headroom() >= HEADROOM_GIB:
+    if not decoders:
+        return
+    # Preserve the hot decoder while idle unless memory is critically low.
+    # A request for a different language can still reclaim it at 12 GiB.
+    free = decoder_headroom()
+    if keep is None and free >= CRITICAL_GIB:
+        keep = next(reversed(decoders))
+    if free >= HEADROOM_GIB or (len(decoders) == 1 and keep in decoders):
         return
     # First return unused allocator blocks, then evict oldest languages.
     release_unused()

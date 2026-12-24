@@ -21,37 +21,8 @@ def download():
                       allow_patterns=["enhancer_v2/*"], local_dir=ROOT / "lava")
     hf_hub_download("JorisCos/ConvTasNet_Libri2Mix_sepclean_16k", "pytorch_model.bin",
                     revision="e1ef95ab7a037950f3a606b9a56760cf94701d3d", local_dir=ROOT / "tasnet")
-    download_wesep()
-
-
-def download_wesep():
-    import hashlib
-    import shutil
-    import tarfile
-    import tempfile
-    import urllib.request
-
-    dest = ROOT / "wesep"
-    if all((dest / name).is_file() for name in ("config.yaml", "avg_model.pt")):
-        return
-    dest.mkdir(exist_ok=True, parents=True)
-    url = ("https://www.modelscope.cn/api/v1/datasets/wenet/wesep_pretrained_models/"
-           "repo?Revision=master&FilePath=bsrnn_ecapa_vox1.tar.gz")
-    with tempfile.TemporaryFile() as archive:
-        with urllib.request.urlopen(url, timeout=180) as response:
-            shutil.copyfileobj(response, archive)
-        archive.seek(0)
-        if hashlib.file_digest(archive, "sha256").hexdigest() != (
-            "a129b8247e47a2a2fe7407768c69a55c0f97433ba1016c943e9afa1ad2414ffb"
-        ):
-            raise ValueError("Unexpected WeSep weights")
-        archive.seek(0)
-        with tarfile.open(fileobj=archive) as tar:
-            for name in ("config.yaml", "avg_model.pt"):
-                temp = dest / (name + ".part")
-                with tar.extractfile("./" + name) as src, temp.open("wb") as out:
-                    shutil.copyfileobj(src, out)
-                temp.replace(dest / name)
+    hf_hub_download("Wespeaker/wespeaker-voxceleb-campplus-LM", "avg_model.pt",
+                    revision="c5e01c6fcffcce160861e7e79782828320192b5c", local_dir=ROOT / "campplus")
 
 
 if __name__ == "__main__":

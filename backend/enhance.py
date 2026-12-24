@@ -70,13 +70,83 @@ def vad_model(slot):
 
 
 @cache
-def extractor_model(device):
-    import wesep
+def speaker_encoder(device):
+    from wespeaker.models.campplus import CAMPPlus
+    model = CAMPPlus()
+    weights = torch.load(ROOT / "campplus/avg_model.pt", map_location="cpu", weights_only=True)
+    weights.pop("projection.weight", None)  # Training classifier only.
+    model.load_state_dict(weights)
+    return model.eval().to(device)
 
-    extractor = wesep.load_model_local(str(ROOT / "wesep"))
-    extractor.set_device(device)
-    extractor.set_vad(False)
-    return extractor
+
+@cache
+def filterbank(device):
+    from torchaudio.compliance.kaldi import get_mel_banks
+    banks, _ = get_mel_banks(80, 512, RATE, 20, 0, 100, -500, 1.0)
+    window = torch.hann_window(400, periodic=False).pow(0.85)
+    return banks.T.contiguous().to(device), window.to(device)
+
+
+def embedding_pair(waves):
+    # Batched Kaldi 25 ms Povey windows, 10 ms hop, no dither.
+    banks, window = filterbank(waves.device)
+    frames = (waves * 32768).unfold(1, 400, 160)
+    frames = frames - frames.mean(-1, keepdim=True)
+    frames = frames - 0.97 * torch.cat((frames[..., :1], frames[..., :-1]), dim=-1)
+    power = torch.fft.rfft(frames * window, n=512).abs().square()
+    features = (power[..., :-1] @ banks).clamp_min(torch.finfo(torch.float32).eps).log()
+    features = features - features.mean(1, keepdim=True)
+    model = speaker_encoder(waves.device.type)
+    with torch.autocast("cuda", enabled=waves.is_cuda, dtype=torch.float16):
+        vectors = model(features)
+    return torch.nn.functional.normalize(vectors.float(), dim=1)
+
+
+# Only the single-job worker calls these; capture before concurrent ASR starts.
+_graphs = {}
+
+
+@torch.no_grad()
+def warm_matching():
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    separator("cuda")
+    speaker_encoder("cuda")
+    torch.cuda.synchronize()
+    with torch.cuda.stream(stream):
+        for name, fn, batch in (("split", separator("cuda"), 1), ("embed", embedding_pair, 2)):
+            sample = torch.randn(batch, 2 * RATE, device="cuda") * 0.05
+            for _ in range(3):
+                fn(sample)
+            graph = torch.cuda.CUDAGraph()
+            try:
+                with torch.cuda.graph(graph, stream=stream):
+                    output = fn(sample)
+                graph.replay()
+                _graphs[name] = (graph, sample, output)
+                print(f"CUDA graph ready: {name}", flush=True)
+            except RuntimeError:
+                logging.exception("Using eager %s inference", name)
+    torch.cuda.current_stream().wait_stream(stream)
+
+
+def infer_pair(name, fn, x):
+    if x.is_cuda and name in _graphs and x.shape == _graphs[name][1].shape:
+        graph, sample, output = _graphs[name]
+        sample.copy_(x)
+        graph.replay()
+        return output.clone()
+    return fn(x)
+
+
+def match_order(scores):
+    # Require both stems to independently support the same one-to-one mapping.
+    order = []
+    for row in scores:
+        if not np.isfinite(row).all() or max(row) < 0.35 or abs(row[0]-row[1]) < 0.10:
+            return None
+        order.append(int(np.argmax(row)))
+    return order if len(set(order)) == 2 else None
 
 
 def speech_mask(vad, audio):
@@ -214,7 +284,7 @@ def overlaps(turns):
 
 @torch.no_grad()
 def isolate(wav, turns, device, folder):
-    """Use WeSep as a speaker reference to assign unordered Conv-TasNet stems."""
+    """Match separated voices to clean references from this recording only."""
     intervals = list(overlaps(turns))
     references = {}
     for a, b, labels in intervals:
@@ -224,7 +294,7 @@ def isolate(wav, turns, device, folder):
              if len(labels) == 2 and b-a >= 0.4 and all(s in references for s in labels)]
     if not pairs:
         return {}
-    extractor = extractor_model(device)
+    embeddings = {}
     separate = separator(device)
     print(f"Conv-TasNet overlap windows={len(pairs)}", flush=True)
     edits = {}
@@ -239,26 +309,31 @@ def isolate(wav, turns, device, folder):
                 if len(x) < 6400 or rms(x) < 0.0001:
                     continue
                 before = perf_counter()
-                out = separate(torch.from_numpy(x[None]).to(device))[0].cpu().numpy()
-                stems = [fit(z, len(x)) for z in out]
-                split = perf_counter()
-                matches = []
-                for speaker in labels:
-                    length, pos = references[speaker]
-                    ref = read(round(pos*RATE), round(length*RATE))
-                    voice = extractor.extract_speech_from_pcm(
-                        torch.from_numpy(x[None]), RATE, torch.from_numpy(ref[None]), RATE
-                    )
-                    if voice is None:
-                        break
-                    y = fit(voice.cpu().numpy(), len(x))
-                    scores = [abs(np.mean(y*z))/(rms(y)*rms(z)) for z in stems]
-                    if max(scores) < 0.45 or abs(scores[0]-scores[1]) < 0.15:
-                        break
-                    matches.append(int(np.argmax(scores)))
-                print(f"ConvTasNet={split-before:.3f}s WeSep={perf_counter()-split:.3f}s", flush=True)
-                if len(set(matches)) != 2:
+                # Use real neighboring speech as context for short overlaps.
+                width = max(2*RATE, len(x))
+                origin = max(0, min(start - (width-len(x))//2, len(src)-width))
+                mix = torch.from_numpy(read(origin, width)[None]).to(device)
+                separated = infer_pair("split", separate, mix)[0]
+                offset = start-origin
+                stems = separated[:, offset:offset+len(x)]
+                if not all(label in embeddings for label in labels):
+                    refs = []
+                    for label in labels:
+                        length, pos = references[label]
+                        refs.append(read(round((pos + length/2)*RATE)-RATE, 2*RATE))
+                    vectors = infer_pair("embed", embedding_pair, torch.from_numpy(np.stack(refs)).to(device))
+                    embeddings.update(zip(labels, vectors))
+                refs = torch.stack([embeddings[label] for label in labels])
+                # Repeat only the overlap for matching; surrounding speech would
+                # otherwise bias a stem toward a neighboring speaker.
+                probe = stems.repeat(1, (2*RATE+len(x)-1)//len(x))[:, :2*RATE]
+                voices = infer_pair("embed", embedding_pair, probe)
+                scores = (refs @ voices.T).cpu().numpy()
+                matches = match_order(scores)
+                print(f"CAM++ overlap={len(x)/RATE:.2f}s wall={perf_counter()-before:.4f}s accepted={bool(matches)}", flush=True)
+                if not matches:
                     continue
+                stems = [fit(z, len(x)) for z in stems.cpu().numpy()]
                 for speaker, index in zip(labels, matches):
                     path = folder / f"stem-{start}-{index}.wav"
                     sf.write(path, stems[index], RATE)

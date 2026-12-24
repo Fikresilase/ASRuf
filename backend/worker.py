@@ -458,11 +458,7 @@ def warm(lang="am"):
         diarizer("cuda").diarize(audio=[str(folder / "mono.wav")], batch_size=1)
         decode = recognizer(lang, "cuda", load_decoder(lang))
         decode([noise[:n].copy() for n in (8000, 16000, 24000, 32000, 48000, 64000)])
-        with torch.no_grad():
-            mix = torch.from_numpy(noise[:16000][None])
-            enhance.separator("cuda")(mix.cuda())
-            enhance.extractor_model("cuda").extract_speech_from_pcm(
-                mix, 16000, torch.from_numpy(noise[16000:80000][None]), 16000)
+        enhance.warm_matching()
         torch.cuda.empty_cache()
     print("Models warm", flush=True)
 

@@ -9,6 +9,11 @@ import enhance
 
 
 def check():
+    assert enhance.match_order([[.6, .1], [.2, .7]]) == [0, 1]
+    assert enhance.match_order([[.1, .6], [.7, .2]]) == [1, 0]
+    assert enhance.match_order([[.6, .58], [.2, .7]]) is None
+    assert enhance.match_order([[.6, .1], [.7, .2]]) is None
+    assert enhance.match_order([[np.nan, .1], [.2, .7]]) is None
     tone = np.sin(2*np.pi*425*np.arange(16000)/16000)
     assert enhance.opening_tone(tone) == 425
     assert enhance.opening_tone(tone[:1500]) is None

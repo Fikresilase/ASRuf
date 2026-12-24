@@ -1,10 +1,10 @@
 """Time-preserving call preprocessing. No generated high frequencies enter ASR."""
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import subprocess
 from contextlib import chdir
 from contextlib import contextmanager
+from functools import cache
 
 import numpy as np
 import soundfile as sf
@@ -54,6 +54,7 @@ def visible_device(model):
         model.get_free_gpu = original
 
 
+@cache
 def moss(name):
     from clearvoice import ClearVoice
     from clearvoice.networks import SpeechModel, decode_one_audio
@@ -70,6 +71,28 @@ def moss(name):
             return [fit(y[:len(x)], len(x)) for y in raw]
         return fit(raw, len(x))
     return run
+
+
+@cache
+def vad_model():
+    from silero_vad import load_silero_vad
+
+    return load_silero_vad()
+
+
+@cache
+def extractor_model(device):
+    import wesep
+
+    extractor = wesep.load_model_local(str(ROOT / "wesep"))
+    extractor.set_device(device)
+    extractor.set_vad(False)
+    return extractor
+
+
+def same_length(run, x, n):
+    """Pad to one input length: the GPU spends seconds preparing each new shape."""
+    return run(np.pad(x, (0, n - len(x))))[:len(x)]
 
 
 def speech_mask(vad, audio):
@@ -116,9 +139,9 @@ def render(src, dst, filters, rate):
 
 
 def enhance(wav, folder):
-    from silero_vad import load_silero_vad
-
-    vad = load_silero_vad()
+    vad = vad_model()
+    # The 48K cleaner dithers randomly. Seed it so a recording always reads the same.
+    torch.manual_seed(0)
     tone = opening_tone(sf.read(wav, frames=32000, dtype="float32")[0])
     filters = ["highpass=f=65", "adeclick=t=4"]
     if tone:
@@ -126,7 +149,7 @@ def enhance(wav, folder):
     clean = folder / "filtered.wav"
     render(folder / "wide.wav", clean, ",".join(filters), 48000)
     target = folder / "selected.wav"
-    with ThreadPoolExecutor(max_workers=2) as pool, sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
+    with sf.SoundFile(clean) as src, sf.SoundFile(target, "w", RATE, 1) as dst:
         models = {}
         frames = sf.info(wav).frames
         for start in range(0, frames, 12 * RATE):
@@ -140,18 +163,13 @@ def enhance(wav, folder):
             x = resample_poly(wide, 1, 3)
             candidates = {}
             if len(x) >= RATE and rms(x) > 0.0001:
-                tasks = {}
+                # One at a time: side by side the two models stall each other on the GPU.
                 for name in (SE, GAN):
                     try:
                         if name not in models:
                             models[name] = moss(name)
-                        run = models[name]
-                        tasks[name] = pool.submit(run, wide if name == SE else x)
-                    except Exception:
-                        logging.exception("Cannot load %s", name)
-                for name, task in tasks.items():
-                    try:
-                        y = task.result()
+                        y = (same_length(models[name], wide, 14 * 48000) if name == SE
+                             else same_length(models[name], x, 14 * RATE))
                         candidates[name] = resample_poly(y, 1, 3) if name == SE else y
                     except Exception:
                         logging.exception("Skipping %s", name)
@@ -178,7 +196,7 @@ def playback(wav, folder, preloaded=None):
                 x = src.read(left + RATE * 11, dtype="float32")
                 high = resample_poly(x, 3, 1)
                 if len(x) >= RATE and rms(x) > 0.0001:
-                    y = run(np.pad(high, (0, 1024)))[:len(high)]
+                    y = same_length(run, high, 12 * 48000 + 1024)
                     high = 0.65 * high + 0.35 * y * rms(high) / rms(y)
                 dst.write(high[3*left:3*left+480000])
         render(restored, out, "anull", 48000)
@@ -219,13 +237,8 @@ def isolate(wav, turns, device, folder):
              if len(labels) == 2 and b-a >= 0.4 and all(s in references for s in labels)]
     if not pairs:
         return {}
-    import wesep
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        separator = pool.submit(moss, SS)
-        extractor = wesep.load_model_local(str(ROOT / "wesep"))
-        extractor.set_device(device)
-        extractor.set_vad(False)
-        separate = separator.result()
+    extractor = extractor_model(device)
+    separate = moss(SS)
     edits = {}
     with sf.SoundFile(wav) as src:
         def read(start, length):

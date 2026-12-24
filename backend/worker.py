@@ -1,14 +1,15 @@
 import gc
 import json
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import cache
 import html
 import logging
 import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -80,7 +81,50 @@ def model_path(lang):
     )
 
 
+# One job at a time. Only trim between jobs or before loading its decoder.
+decoders = OrderedDict()
+HEADROOM_GIB = 12
+
+
+def decoder_headroom():
+    import torch
+
+    free = available_gib()
+    if torch.cuda.is_initialized():
+        free = min(free, torch.cuda.mem_get_info()[0] / 2**30)
+    return free
+
+
+def release_unused():
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+
+
+def trim_decoders(keep=None):
+    if not decoders or decoder_headroom() >= HEADROOM_GIB:
+        return
+    # First return unused allocator blocks, then evict oldest languages.
+    release_unused()
+    for lang in list(decoders):
+        if decoder_headroom() >= HEADROOM_GIB:
+            break
+        if lang != keep:
+            del decoders[lang]
+            release_unused()
+            logging.info("Evicted idle ASR decoder %s", lang)
+
+
 def load_decoder(lang):
+    if lang not in decoders:
+        decoders[lang] = build_decoder(lang)
+    decoders.move_to_end(lang)
+    return decoders[lang]
+
+
+def build_decoder(lang):
     path = model_path(lang)
     if lang == "om":
         from nemo.collections.asr.models import ASRModel
@@ -160,6 +204,7 @@ def speaker_path():
     )
 
 
+@cache
 def diarizer(device):
     from nemo.collections.asr.models import SortformerEncLabelModel
 
@@ -182,6 +227,7 @@ def restore(uid, wav, folder, preloaded):
         storage().fput_object(BUCKET, f"{uid}/enhanced.mp3", str(listening), content_type="audio/mpeg")
         with db() as conn:
             conn.execute("UPDATE jobs SET enhanced=true WHERE id=%s", (uid,))
+        print(f"Job {uid}: Playback ready", flush=True)
     except Exception:
         logging.exception("Original playback retained")
 
@@ -235,29 +281,27 @@ def run_call(uid, lang, folder, device, pool):
         print(f"CUDA ready before NeMo: {free / 2**30:.2f} GiB free", flush=True)
     status(uid, "Enhancing audio")
     import enhance
-    preload = device == "cuda" and available_gib() >= 12
+    preload = device == "cuda" and decoder_headroom() >= HEADROOM_GIB
     speaker_model = pool.submit(diarizer, device) if preload else None
     try:
         wav = enhance.enhance(wav, folder)
     except Exception:
         logging.exception("Using original for recognition")
-    gc.collect()
     status(uid, "Separating speakers")
     model = speaker_model.result() if speaker_model else diarizer(device)
-    decoder = pool.submit(load_decoder, lang) if preload and available_gib() >= 12 else None
+    decoder = pool.submit(load_decoder, lang) if preload and decoder_headroom() >= HEADROOM_GIB else None
     segments = sorted(spans(model.diarize(audio=[str(wav)], batch_size=1)[0]))
-    del model, speaker_model
+    print(f"Job {uid}: Isolating overlaps", flush=True)
     edits = {}
     try:
         edits = enhance.isolate(wav, segments, device, folder)
     except Exception:
         logging.exception("Keeping mixed audio for overlapping speech")
-    gc.collect()
-    if device == "cuda":
-        torch.cuda.empty_cache()
     status(uid, "Transcribing")
-    decode = recognizer(lang, device, decoder.result() if decoder else None)
-    del decoder
+    loaded = decoder.result() if decoder else load_decoder(lang)
+    trim_decoders(keep=lang)
+    decode = recognizer(lang, device, loaded)
+    print(f"Job {uid}: Decoder ready", flush=True)
     restoration = pool.submit(enhance.moss, enhance.SR) if preload and wav.name == "enhanced.wav" else None
     speakers, turns, pending = {}, [], []
 
@@ -293,11 +337,8 @@ def run_call(uid, lang, folder, device, pool):
     if not turns:
         raise ValueError("No speech detected")
     put(f"{uid}/raw", turns)
-    del decode
-    gc.collect()
-    if device == "cuda":
-        torch.cuda.empty_cache()
     if wav.name == "enhanced.wav":
+        print(f"Job {uid}: Restoring playback", flush=True)
         pool.submit(restore, uid, wav, folder, restoration)
     proofread(uid, lang)
 
@@ -311,16 +352,23 @@ def proofread(uid, lang):
         status(uid, "Proofreading")
         items = [{"id": i, "original": t["raw"]} for i, t in enumerate(turns)
                  if len(t["raw"].strip()) > 3]
-        for start in range(0, len(items), 12):
-            batch = items[start:start+12]
+        batches = [items[start:start+12] for start in range(0, len(items), 12)]
+
+        def attempt(batch):
             try:
-                texts = cleanup(batch, lang)
+                return cleanup(batch, lang)
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+                logging.warning("Keeping original batch at %d", batch[0]["id"])
+                return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for batch, texts in zip(batches, pool.map(attempt, batches)):
+                if texts is None:
+                    enabled = False
+                    continue
                 for item, text in zip(batch, texts, strict=True):
                     if guard(item["original"], text):
                         turns[item["id"]]["html"] = "<p>" + html.escape(text) + "</p>"
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, AttributeError, TypeError):
-                logging.warning("Keeping original batch at %d", start)
-                enabled = False
     put(f"{uid}/draft-0", turns)
     status(uid, "Ready", enabled)
 
@@ -328,16 +376,50 @@ def proofread(uid, lang):
 CUDA_FAILURE = 75
 
 
+def run_job(uid, lang, device=None):
+    import torch
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    with TemporaryDirectory() as folder:
+        process(uid, lang, Path(folder), device)
+
+
 def recognize(uid, lang):
-    args = ("worker.py", "--recognize", uid, lang)
     try:
-        inference(*args)
-    except subprocess.CalledProcessError as exc:
-        if exc.returncode != CUDA_FAILURE:
+        trim_decoders(keep=lang)
+        run_job(uid, lang)
+    except RuntimeError as exc:
+        if "cuda" not in str(exc).lower():
             raise
-        # Exit the CUDA process first so the CPU retry inherits no GPU allocations.
-        logging.warning("Retrying job %s on CPU", uid)
-        inference(*args, "--cpu")
+        logging.exception("CUDA failed, retrying job %s on CPU", uid)
+        inference("worker.py", "--recognize", uid, lang, "--cpu")
+        # Models stay loaded between jobs, so restart to get a clean GPU context.
+        sys.exit(CUDA_FAILURE)
+
+
+def warm(lang="am"):
+    """Load and exercise every model once so the first call does not pay for it."""
+    import numpy as np
+    import soundfile as sf
+    import torch
+    import enhance
+
+    if not torch.cuda.is_available():
+        return
+    # Create the primary context before NeMo consumes host memory on GB10.
+    torch.cuda.mem_get_info()
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        noise = np.random.default_rng(0).normal(0, 0.05, 30 * 48000).astype("float32")
+        sf.write(folder / "wide.wav", noise, 48000)
+        sf.write(folder / "mono.wav", noise[::3], 16000)
+        # One model at a time: loading in parallel contends for the interpreter lock.
+        enhance.playback(enhance.enhance(folder / "mono.wav", folder), folder)
+        diarizer("cuda").diarize(audio=[str(folder / "mono.wav")], batch_size=1)
+        recognizer(lang, "cuda", load_decoder(lang))([noise[::3]])
+        enhance.moss(enhance.SS)
+        enhance.extractor_model("cuda")
+    print("Models warm", flush=True)
 
 
 def reuse(conn, job):
@@ -378,11 +460,19 @@ def main():
     with db() as lock:
         lock.autocommit = True
         lock.execute("SELECT pg_advisory_lock(17051)")
+        lock.execute("LISTEN asruf_jobs")
+        try:
+            warm()
+        except Exception:
+            logging.exception("Warm-up incomplete, models will load on demand")
         while True:
             job = lock.execute("""SELECT * FROM jobs WHERE status NOT IN ('Ready','Failed')
                                 ORDER BY created LIMIT 1""").fetchone()
             if not job:
-                time.sleep(2)
+                trim_decoders()
+                # Wake immediately on commit. Periodically recheck memory and
+                # recover jobs from older API instances that don't notify.
+                list(lock.notifies(timeout=15, stop_after=1))
                 continue
             uid = job["id"]
             try:
@@ -403,20 +493,7 @@ if __name__ == "__main__":
         cpu = "--cpu" in sys.argv
         if cpu:
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-        import torch
-
-        with TemporaryDirectory() as folder:
-            device = "cpu" if cpu or not torch.cuda.is_available() else "cuda"
-            try:
-                process(sys.argv[2], sys.argv[3], Path(folder), device)
-            except RuntimeError as exc:
-                if device != "cuda" or not (
-                    isinstance(exc, torch.cuda.OutOfMemoryError)
-                    or "cuda" in str(exc).lower()
-                ):
-                    raise
-                logging.exception("CUDA failed during recognition")
-                sys.exit(CUDA_FAILURE)
+        run_job(sys.argv[2], sys.argv[3], "cpu" if cpu else None)
     elif sys.argv[1:] == ["--download"]:
         from audio_models import download
         download()

@@ -72,6 +72,8 @@ def upload(language: Annotated[str, Form()], file: UploadFile):
             "INSERT INTO jobs(id,name,language,fingerprint) VALUES(%s,%s,%s,%s) RETURNING *",
             (uid, file.filename, language, fingerprint),
         ).fetchone()
+        # PostgreSQL delivers this only after the job transaction commits.
+        conn.execute("NOTIFY asruf_jobs")
         row.pop("fingerprint")
         return row
 

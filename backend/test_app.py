@@ -18,7 +18,7 @@ def test_proofreading_batches_and_preserves_fragments(monkeypatch):
     cleanup = Mock(side_effect=lambda batch, _: [s["original"]+"." for s in batch])
     monkeypatch.setattr(worker, "cleanup", cleanup)
     worker.proofread("job", "am")
-    assert [len(c.args[0]) for c in cleanup.call_args_list] == [12, 2]
+    assert sorted(len(c.args[0]) for c in cleanup.call_args_list) == [2, 12]
     assert turns[0]["html"] == "<p>Hi</p>"
     assert turns[-1]["html"] == "<p>This is call 13.</p>"
     cleanup.side_effect = ValueError("malformed response")
@@ -71,25 +71,79 @@ def test_memory_pressure_serializes_inference(monkeypatch):
 
 
 def test_cuda_retry(monkeypatch):
-    import subprocess
     import worker
     from unittest.mock import Mock
 
-    run = Mock(side_effect=[subprocess.CalledProcessError(worker.CUDA_FAILURE, "asr"), None])
-    monkeypatch.setattr(worker, "inference", run)
-    worker.recognize("id", "am")
-    assert run.call_count == 2
-    run.assert_called_with("worker.py", "--recognize", "id", "am", "--cpu")
-    run.reset_mock()
-    run.side_effect = subprocess.CalledProcessError(1, "asr")
-    with pytest.raises(subprocess.CalledProcessError):
+    child = Mock()
+    monkeypatch.setattr(worker, "inference", child)
+    monkeypatch.setattr(worker, "run_job", Mock(side_effect=RuntimeError("CUDA out of memory")))
+    with pytest.raises(SystemExit):
         worker.recognize("id", "am")
-    assert run.call_count == 1
+    child.assert_called_once_with("worker.py", "--recognize", "id", "am", "--cpu")
+    child.reset_mock()
+    worker.run_job.side_effect = RuntimeError("bad audio")
+    with pytest.raises(RuntimeError):
+        worker.recognize("id", "am")
+    child.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["Call 123.", "Call 124", "Call", ""])
 def test_cleanup(change):
     assert guard("Call 123", change) == (change == "Call 123.")
+
+
+def test_upload_notifies_worker(monkeypatch):
+    import worker
+    from unittest.mock import MagicMock, Mock
+
+    db = MagicMock()
+    conn = db.return_value.__enter__.return_value
+    conn.execute.return_value.fetchone.return_value = {"fingerprint": "x"}
+    monkeypatch.setattr(api, "db", db)
+    monkeypatch.setattr(api, "storage", MagicMock())
+    response = TestClient(api.app).post(
+        "/jobs", files={"file": ("test.wav", b"x")}, data={"language": "am"}
+    )
+    assert response.is_success
+    assert "INSERT INTO jobs" in conn.execute.call_args_list[-2].args[0]
+    conn.execute.assert_called_with("NOTIFY asruf_jobs")
+
+    conn.reset_mock()
+    conn.execute.return_value.fetchone.side_effect = [None, {"id": "test", "language": "am"}]
+    conn.notifies.return_value = iter(["notification"])
+    monkeypatch.setattr(worker, "db", db)
+    monkeypatch.setattr(worker, "warm", Mock())
+    monkeypatch.setattr(worker, "status", Mock())
+    monkeypatch.setattr(worker, "recognize", Mock(side_effect=SystemExit))
+    with pytest.raises(SystemExit):
+        worker.main()
+    assert conn.execute.call_args_list[1].args == ("LISTEN asruf_jobs",)
+    conn.notifies.assert_called_once_with(timeout=15, stop_after=1)
+    worker.recognize.assert_called_once_with("test", "am")
+
+
+def test_decoder_pressure(monkeypatch):
+    import worker
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(worker, "decoders", worker.OrderedDict())
+    monkeypatch.setattr(worker, "build_decoder", Mock(side_effect=lambda _: object()))
+    monkeypatch.setattr(worker, "release_unused", Mock())
+    for lang in ("am", "ar", "om", "am"):
+        worker.load_decoder(lang)
+    assert worker.build_decoder.call_count == 3
+    free = 20
+    monkeypatch.setattr(worker, "decoder_headroom", lambda: free)
+    worker.trim_decoders()
+    worker.release_unused.assert_not_called()
+    free = 5
+    worker.release_unused.side_effect = lambda: None
+    monkeypatch.setattr(worker, "decoder_headroom", lambda: 20 if len(worker.decoders) <= 2 else free)
+    worker.trim_decoders()
+    assert list(worker.decoders) == ["om", "am"]
+    monkeypatch.setattr(worker, "decoder_headroom", lambda: free)
+    worker.trim_decoders(keep="om")
+    assert list(worker.decoders) == ["om"]
 
 
 def test_bad_upload():

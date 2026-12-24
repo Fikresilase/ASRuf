@@ -7,9 +7,11 @@ import re
 import sys
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 
 import httpx
-from store import db, get, put, inference, available_gib
+from store import db, get, put
 
 CODES = dict(ar="arb_Arab", am="amh_Ethi", ti="tir_Ethi", om="gaz_Latn",
              so="som_Latn", en="eng_Latn")
@@ -50,6 +52,7 @@ def detect(text, fallback, detector):
     return fallback
 
 
+@cache
 def engine(cpu=False):
     import torch
     from transformers import AutoModelForSeq2SeqLM
@@ -57,6 +60,18 @@ def engine(cpu=False):
         torch.set_num_threads(4)
     model = AutoModelForSeq2SeqLM.from_pretrained(model_path(), dtype="float32" if cpu else "float16")
     return model.to("cpu" if cpu else "cuda").eval()
+
+
+@cache
+def tokenizer_model():
+    from transformers import AutoTokenizer
+    return AutoTokenizer.from_pretrained(model_path())
+
+
+@cache
+def detector_model():
+    import fasttext
+    return fasttext.load_model(detector_path())
 
 
 def chunks(text, tokenizer):
@@ -164,33 +179,12 @@ def drafts(segments, target, tokenizer, model):
     return model
 
 
-def generate(uid, source, language, targets, preload=False):
-    import fasttext
-    import gc
+def generate(uid, source, language, targets):
     import torch
-    from transformers import AutoTokenizer
 
+    tokenizer = tokenizer_model()
+    segments = prepare(get(f"{uid}/draft-{source}"), language, detector_model(), tokenizer)
     model = None
-    if preload:
-        try:
-            model = engine()
-        except RuntimeError:
-            logging.warning("NLLB preload unavailable; deferring allocation")
-        with db() as conn:
-            conn.autocommit = True
-            for _ in range(120):
-                row = conn.execute("SELECT status FROM jobs WHERE id=%s", (uid,)).fetchone()
-                if not row or row["status"] == "Failed":
-                    return
-                if row["status"] == "Ready":
-                    break
-                time.sleep(0.5)
-            else:
-                return
-    tokenizer = AutoTokenizer.from_pretrained(model_path())
-    segments = prepare(get(f"{uid}/draft-{source}"), language,
-                       fasttext.load_model(detector_path()), tokenizer)
-    gc.collect()
     for target in targets:
         try:
             model = drafts(segments, target, tokenizer, model)
@@ -200,7 +194,6 @@ def generate(uid, source, language, targets, preload=False):
             logging.warning("GPU allocation failed; retrying NLLB on CPU")
             model = None
             exc.__traceback__ = None
-            gc.collect()
             torch.cuda.empty_cache()
             model = drafts(segments, target, tokenizer, engine(cpu=True))
         put(f"{uid}/translations/{source}/{target}/nllb", segments)
@@ -234,12 +227,15 @@ def finish(uid, source, target):
     output = [{"speaker": t["speaker"], "start": t["start"], "parts": []}
               for t in get(f"{uid}/draft-{source}")]
     refined = True
-    for start in range(0, len(segments), 4):
-        batch = segments[start:start+4]
-        values, ok = postedit(batch, target, segments[max(0, start-2):start])
-        refined &= ok
-        for segment in batch:
-            output[segment["turn"]]["parts"].append(values[segment["id"]])
+    starts = range(0, len(segments), 4)
+    batches = [segments[start:start+4] for start in starts]
+    contexts = [segments[max(0, start-2):start] for start in starts]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = pool.map(lambda batch, context: postedit(batch, target, context), batches, contexts)
+        for batch, (values, ok) in zip(batches, results):
+            refined &= ok
+            for segment in batch:
+                output[segment["turn"]]["parts"].append(values[segment["id"]])
     for turn in output:
         turn["html"] = "<p>" + html.escape(" ".join(turn.pop("parts"))) + "</p>"
     put(prefix + "/0", output)
@@ -250,24 +246,16 @@ def main():
     with db() as conn:
         conn.autocommit = True
         conn.execute("SELECT pg_advisory_lock(17052)")
-        attempted = None
+        try:
+            tokenizer_model(), detector_model(), engine()
+        except Exception:
+            logging.exception("Translation warm-up incomplete, models will load on demand")
         while True:
             job = conn.execute("""SELECT t.job,t.source,j.language,array_agg(t.target) AS targets
                 FROM translations t JOIN jobs j ON j.id=t.job WHERE t.status='Queued'
                 GROUP BY t.job,t.source,j.language ORDER BY min(t.created) LIMIT 1""").fetchone()
             if not job:
-                upcoming = conn.execute("""SELECT id,language FROM jobs
-                    WHERE status IN ('Transcribing','Proofreading') ORDER BY created LIMIT 1""").fetchone()
-                if upcoming and upcoming["id"] != attempted and available_gib() >= 16:
-                    attempted = upcoming["id"]
-                    lang = upcoming["language"]
-                    try:
-                        inference("translation.py", "--preload", attempted, 0, lang,
-                                  *(t for t in ("am", "en") if t != lang))
-                    except Exception:
-                        logging.exception("Optional translation preload failed")
-                else:
-                    time.sleep(1)
+                time.sleep(0.5)
                 continue
             uid, source, targets = job["job"], job["source"], job["targets"]
             try:
@@ -281,11 +269,13 @@ def main():
                             raise
                         pending.append(target)
                 if pending:
-                    inference("translation.py", "--generate", uid, source, job["language"], *pending)
+                    print(f"Job {uid}: Translating {pending}", flush=True)
+                    generate(uid, source, job["language"], pending)
             except Exception:
                 logging.exception("NLLB generation failed for %s", uid)
             for target in targets:
                 try:
+                    print(f"Job {uid}: Refining {target}", flush=True)
                     refined = finish(uid, source, target)
                     status = "Ready"
                 except Exception:
@@ -294,12 +284,11 @@ def main():
                 conn.execute("""UPDATE translations SET status=%s, refined=%s
                     WHERE job=%s AND source=%s AND target=%s""",
                     (status, refined, uid, source, target))
+                print(f"Job {uid}: {target} {status} refined={refined}", flush=True)
 
 
 if __name__ == "__main__":
     if "--download" in sys.argv:
         print(model_path(), detector_path())
-    elif sys.argv[1:2] in (["--generate"], ["--preload"]):
-        generate(*sys.argv[2:5], sys.argv[5:], preload=sys.argv[1] == "--preload")
     else:
         main()

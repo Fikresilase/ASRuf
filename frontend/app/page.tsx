@@ -11,7 +11,7 @@ import {
   Plus,
 } from "lucide-react";
 import Review from "./review";
-import { appHost, request, languages, sample, type Job } from "./api";
+import { appHost, request, session, languages, sample, type Job } from "./api";
 
 export default function Home() {
   const path = usePathname();
@@ -25,14 +25,16 @@ export default function Home() {
   const [loading, fetching] = useState(false);
   const [preview, setPreview] = useState("");
   const [uploadId, setUploadId] = useState<string>();
-  const [signed, login] = useState(false),
+  // Undefined until the server says whether this browser is signed in.
+  const [signed, login] = useState<boolean>(),
     [rows, list] = useState<Job[]>([]),
     [doc, open] = useState<Job>();
   const [file, setFile] = useState<File>(),
     [online, connected] = useState<boolean>(),
-    [lang, language] = useState(""),
+    [lang, language] = useState("auto"),
     [busy, wait] = useState(false),
-    [error, warn] = useState("");
+    [error, warn] = useState(""),
+    [asking, ask] = useState(false);
   useEffect(() => {
     if (!file) {
       setPreview("");
@@ -44,7 +46,7 @@ export default function Home() {
   }, [file]);
   function select(next?: File) {
     setFile(next);
-    language("");
+    language("auto");
   }
   const blocked = dirty || loading || busy;
   function navigate(id?: string) {
@@ -94,7 +96,7 @@ export default function Home() {
     return () => controller.abort();
   }, [path, signed, dirty]);
   useEffect(() => {
-    if (!doc || doc.status === "Ready" || doc.status === "Failed") return;
+    if (!doc || doc.status === "Ready" || doc.status === "Failed" || doc.status === "Needs language") return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       request("/" + doc.id, { signal: controller.signal })
@@ -117,12 +119,48 @@ export default function Home() {
     };
   }, [doc]);
   useEffect(() => {
-    if (appHost && location.hostname !== appHost) {
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    if (appHost && !local && location.hostname !== appHost) {
       location.replace("https://" + appHost + location.pathname + location.search + location.hash);
       return;
     }
-    login(!!appHost || sessionStorage.getItem("demo") === "yes");
+    session()
+      .then(login)
+      .catch(() => {
+        login(false);
+        warn("Cannot reach the server. Try again shortly.");
+      });
   }, []);
+  useEffect(() => {
+    const expired = () => {
+      // Keep unsaved edits on screen instead of replacing them with the login.
+      if (dirty) warn("Your session expired. Copy your unsaved edits, then reload to sign in.");
+      else leave();
+    };
+    window.addEventListener("signed-out", expired);
+    return () => window.removeEventListener("signed-out", expired);
+  }, [dirty]);
+  function leave() {
+    open(undefined);
+    setUploadId(undefined);
+    ask(false);
+    login(false);
+    list([]);
+    toggle(false);
+    select(undefined);
+    warn("");
+  }
+  async function enter(form: FormData) {
+    wait(true);
+    warn("");
+    try {
+      login(await session("POST", Object.fromEntries(form)));
+    } catch (e) {
+      warn(e instanceof Error ? e.message : String(e));
+    } finally {
+      wait(false);
+    }
+  }
   useEffect(() => {
     if (!signed) return;
     let live = true;
@@ -149,7 +187,7 @@ export default function Home() {
     };
   }, [signed, doc?.id, doc?.enhanced]);
   async function submit() {
-    if (!file || !lang) return;
+    if (!file) return;
     const data = new FormData();
     data.append("file", file);
     data.append("language", lang);
@@ -220,19 +258,12 @@ export default function Home() {
               title="Sign out"
               disabled={blocked}
               onClick={() => {
-                if (appHost) {
-                  location.assign("/cdn-cgi/access/logout");
-                  return;
-                }
-                sessionStorage.removeItem("demo");
-                history.replaceState(null, "", "/");
-                open(undefined);
-                setUploadId(undefined);
-                login(false);
-                list([]);
-                toggle(false);
-                select(undefined);
-                warn("");
+                session("DELETE")
+                  .then(() => {
+                    history.replaceState(null, "", "/");
+                    leave();
+                  })
+                  .catch(() => warn("Could not sign out. Try again."));
               }}
             >
               <LogOut />
@@ -277,7 +308,9 @@ export default function Home() {
           {error} <button onClick={() => warn("")}>Dismiss</button>
         </p>
       )}
-      {!signed ? (
+      {signed === undefined ? (
+        <main role="status">Loading…</main>
+      ) : !signed ? (
         <main className="login">
           <div className="signal">
             {Array.from({ length: 86 }, (_, i) => (
@@ -300,15 +333,30 @@ export default function Home() {
           <p>
             Turn call recordings into editable transcripts in five languages.
           </p>
-          <button
-            className="primary"
-            onClick={() => {
-              sessionStorage.setItem("demo", "yes");
-              login(true);
-            }}
-          >
-            Continue as demo transcriber <ArrowRight />
-          </button>
+          {!asking ? (
+            <button className="primary" onClick={() => ask(true)}>
+              Log in <ArrowRight />
+            </button>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                enter(new FormData(e.currentTarget));
+              }}
+            >
+              <label>
+                Username
+                <input name="username" autoFocus autoComplete="username" required maxLength={200} />
+              </label>
+              <label>
+                Password
+                <input name="password" type="password" autoComplete="current-password" required maxLength={200} />
+              </label>
+              <button className="primary" disabled={busy}>
+                {busy ? "Signing in…" : "Sign in"} <ArrowRight />
+              </button>
+            </form>
+          )}
         </main>
       ) : loading ? (
         <main role="status">Opening transcript…</main>
@@ -317,6 +365,7 @@ export default function Home() {
           key={busy || uploadId === doc?.id ? preview : doc?.id}
           job={doc}
           lock={lock}
+          update={open}
           upload={busy || uploadId === doc?.id ? preview : undefined}
           filename={file?.name}
         />
@@ -358,8 +407,8 @@ export default function Home() {
             <div className="row">
               <label>
                 Spoken language{" "}
-                <select required disabled={!file} value={lang} onChange={(e) => language(e.target.value)}>
-                  <option value="" disabled>Choose language</option>
+                <select disabled={!file} value={lang} onChange={(e) => language(e.target.value)}>
+                  <option value="auto">Auto-detect</option>
                   {Object.entries(languages).map(([id, l]) => (
                     <option key={id} value={id}>
                       {l}
@@ -369,7 +418,7 @@ export default function Home() {
               </label>
               <button
                 className="primary right"
-                disabled={!lang || !file || !preview || busy || !online}
+                disabled={!file || !preview || busy || !online}
                 onClick={submit}
               >
                 {busy ? "Uploading…" : "Transcribe"}
@@ -379,9 +428,7 @@ export default function Home() {
           </section>
           {online === false && (
             <p role="status">
-              {appHost
-                ? "Cannot reach Spark. Retrying automatically. If your session expired, reload to sign in."
-                : "Cannot reach Spark. Check the private connection and allow local network access in your browser. Retrying automatically."}
+              Cannot reach the server. Retrying automatically.
             </p>
           )}
         </main>

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 import httpx
 from translation import PROTECTED, validate
-from store import BUCKET, LANGUAGES, db, get, put, storage, inference, available_gib
+from store import BUCKET, LANGUAGES, WEB, db, get, put, storage, inference, available_gib
 
 
 def guard(raw, cleaned):
@@ -51,6 +51,13 @@ def cleanup(batch, lang):
     )
     content = result.raise_for_status().json()["choices"][0]["message"]["content"]
     return validate(batch, json.loads(content)["segments"])
+
+
+class Rejected(ValueError):
+    """A problem with the recording itself. Its message is safe to show."""
+
+
+MAX_API_MINUTES, MAX_WEB_MINUTES = 30, 240
 
 
 def status(uid, state, cleaned=False):
@@ -174,7 +181,9 @@ def build_decoder(lang):
     from transformers import pipeline
 
     asr = pipeline("automatic-speech-recognition", model=path, device="cpu")
-    return asr, lambda clips: [x["text"] for x in asr(clips, batch_size=len(clips), num_workers=0)]
+    # Ethio-ASR (Tigrinya) starts each text with a language tag such as [TIR].
+    return asr, lambda clips: [re.sub(r"^\s*\[[A-Z]{3}\]\s*", "", x["text"])
+                               for x in asr(clips, batch_size=len(clips), num_workers=0)]
 
 
 def recognizer(lang, device, loaded=None):
@@ -252,6 +261,26 @@ def process(uid, lang, folder, device):
         run_call(uid, lang, folder, device, pool)
 
 
+def detect_language(uid, wav, segments, device):
+    from identify import identify
+
+    if not segments:
+        raise Rejected("No speech detected.")
+    status(uid, "Detecting language")
+    try:
+        lang = identify(wav, segments, device, model_path("ti"))
+    except Exception:
+        logging.exception("Language detection failed, asking the user")
+        lang = None
+    if not lang:
+        # The worker skips this status until someone chooses a language.
+        status(uid, "Needs language")
+        return None
+    with db() as conn:
+        conn.execute("UPDATE jobs SET language=%s, detected=true WHERE id=%s", (lang, uid))
+    return lang
+
+
 def recognition_batches(clips, windows):
     # Start with the first clear clips. Group later clips of similar duration
     # in bounded blocks, deferring only those that require separated audio.
@@ -279,6 +308,12 @@ def run_call(uid, lang, folder, device, pool):
     import torch
 
     client = storage()
+    with db() as conn:
+        job = conn.execute("SELECT owner FROM jobs WHERE id=%s", (uid,)).fetchone()
+    if not job:
+        raise Rejected("Recording was deleted.")
+    # Stop decoding just past the limit, so small files cannot expand without bound.
+    minutes = MAX_WEB_MINUTES if job["owner"] == WEB else MAX_API_MINUTES
     source, wav, mp3 = [folder / name for name in ("source", "mono.wav", "audio.mp3")]
     client.fget_object(BUCKET, f"{uid}/original", str(source))
     # Probe actual audio, not the user-provided extension.
@@ -290,9 +325,11 @@ def run_call(uid, lang, folder, device, pool):
     subprocess.run([
         "ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", "wav,mp3,flac,ogg,mov,mp4,m4a,3gp,3g2,mj2,aac",
-        "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", str(wav),
+        "-t", str(minutes * 60 + 1), "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", str(wav),
         "-vn", "-map_metadata", "-1", *playback_args, str(mp3),
     ], check=True, timeout=600)
+    if sf.info(wav).duration > minutes * 60:
+        raise Rejected(f"Recordings can be up to {minutes} minutes long.")
     print(f"Job {uid}: MP3 stream copy={copy_mp3}", flush=True)
     playback_upload = pool.submit(client.fput_object, BUCKET, f"{uid}/playback.mp3",
                                   str(mp3), content_type="audio/mpeg")
@@ -311,8 +348,12 @@ def run_call(uid, lang, folder, device, pool):
     playback_upload.result()
     status(uid, "Separating speakers")
     model = speaker_model.result() if speaker_model else diarizer(device)
-    decoder = pool.submit(load_decoder, lang) if preload and decoder_headroom() >= HEADROOM_GIB else None
     segments = sorted(spans(model.diarize(audio=[str(wav)], batch_size=1)[0]))
+    if lang == "auto":
+        lang = detect_language(uid, wav, segments, device)
+        if not lang:
+            return
+    decoder = pool.submit(load_decoder, lang) if preload and decoder_headroom() >= HEADROOM_GIB else None
     print(f"Job {uid}: Isolating overlaps", flush=True)
     def isolate():
         try:
@@ -376,7 +417,7 @@ def run_call(uid, lang, folder, device, pool):
                 put(f"{uid}/preview", [{"start": t["start"], "speaker": t["speaker"],
                                         "text": t["raw"]} for t in turns])
     if not turns:
-        raise ValueError("No speech detected")
+        raise Rejected("No speech detected.")
     put(f"{uid}/raw", turns)
     if wav.name == "enhanced.wav":
         print(f"Job {uid}: Restoring playback", flush=True)
@@ -427,7 +468,7 @@ def run_job(uid, lang, device=None):
 
 def recognize(uid, lang):
     try:
-        trim_decoders(keep=lang)
+        trim_decoders(keep=None if lang == "auto" else lang)
         run_job(uid, lang)
     except RuntimeError as exc:
         if "cuda" not in str(exc).lower():
@@ -459,6 +500,8 @@ def warm(lang="am"):
         decode = recognizer(lang, "cuda", load_decoder(lang))
         decode([noise[:n].copy() for n in (8000, 16000, 24000, 32000, 48000, 64000)])
         enhance.warm_matching()
+        from identify import identify
+        identify(folder / "mono.wav", [(0, 30, "")], "cuda", model_path("ti"))
         torch.cuda.empty_cache()
     print("Models warm", flush=True)
 
@@ -467,10 +510,10 @@ def reuse(conn, job):
     # Copy immutable generation-zero objects only. Never reuse manual edits.
     if not job.get("fingerprint"):
         return False
-    original = conn.execute("""SELECT id,cleaned FROM jobs WHERE fingerprint=%s
-        AND language=%s AND status='Ready' AND enhanced AND (cleaned OR NOT %s)
+    original = conn.execute("""SELECT id,cleaned,language FROM jobs WHERE fingerprint=%s AND owner=%s
+        AND (language=%s OR (%s AND detected)) AND status='Ready' AND enhanced AND (cleaned OR NOT %s)
         ORDER BY cleaned DESC, created DESC LIMIT 1""",
-        (job["fingerprint"], job["language"], bool(os.getenv("GEMMA_KEY")))).fetchone()
+        (job["fingerprint"], job["owner"], job["language"], job["language"] == "auto", bool(os.getenv("GEMMA_KEY")))).fetchone()
     if not original:
         return False
     from minio.commonconfig import CopySource
@@ -484,8 +527,9 @@ def reuse(conn, job):
         key = f"translations/0/{row['target']}/0"
         client.copy_object(BUCKET, f"{uid}/{key}", CopySource(BUCKET, f"{original['id']}/{key}"))
     with conn.transaction():
-        conn.execute("UPDATE jobs SET enhanced=true, status='Ready', cleaned=%s WHERE id=%s",
-                     (original["cleaned"], uid))
+        conn.execute("""UPDATE jobs SET enhanced=true, status='Ready', cleaned=%s,
+                     language=%s, detected=%s WHERE id=%s""",
+                     (original["cleaned"], original["language"], job["language"] == "auto", uid))
         for row in translated:
             conn.execute("""INSERT INTO translations(job,source,target,status,refined)
                 VALUES (%s,0,%s,'Ready',%s) ON CONFLICT DO NOTHING""",
@@ -507,7 +551,7 @@ def main():
         except Exception:
             logging.exception("Warm-up incomplete, models will load on demand")
         while True:
-            job = lock.execute("""SELECT * FROM jobs WHERE status NOT IN ('Ready','Failed')
+            job = lock.execute("""SELECT * FROM jobs WHERE status NOT IN ('Ready','Failed','Needs language')
                                 ORDER BY created LIMIT 1""").fetchone()
             if not job:
                 # Wake immediately on commit. Periodically recheck memory and
@@ -524,9 +568,11 @@ def main():
                 except Exception:
                     logging.exception("Cache unavailable, processing upload")
                 recognize(uid, job["language"])
-            except Exception:
+            except Exception as exc:
                 logging.getLogger(__name__).exception("Job %s failed", uid)
                 status(uid, "Failed")
+                if isinstance(exc, Rejected):
+                    lock.execute("UPDATE jobs SET error=%s WHERE id=%s", (str(exc), uid))
 
 
 if __name__ == "__main__":
@@ -541,5 +587,7 @@ if __name__ == "__main__":
         for language in LANGUAGES:
             print(language, model_path(language))
         print("speakers", speaker_path())
+        from identify import mms_path
+        print("language detection", mms_path())
     else:
         main()

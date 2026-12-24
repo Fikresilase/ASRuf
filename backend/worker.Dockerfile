@@ -30,6 +30,6 @@ RUN curl -fsSL --connect-timeout 10 --max-time 45 --retry 4 https://codeload.git
     python -c "import sherpa_onnx; from fast_dpdfnet import optimize_t1_onnx; from LavaSR.enhancer.enhancer import LavaBWE; from asteroid.models import ConvTasNet"
 # Asteroid 0.7 creates a CPU scalar on every forward, which breaks CUDA capture.
 RUN sed -i 's/skip_connection = torch.tensor(\[0.0\], device=output.device)/skip_connection = output.new_zeros(1)/' /srv/.venv/lib/python3.12/site-packages/asteroid/masknn/convolutional.py
-COPY store.py worker.py check_models.py translation.py enhance.py audio_models.py check_audio.py ./
+COPY store.py worker.py check_models.py translation.py enhance.py audio_models.py identify.py check_audio.py ./
 RUN python check_audio.py
 CMD ["python","-u","worker.py"]

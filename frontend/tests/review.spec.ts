@@ -1,4 +1,18 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+test.beforeEach(async ({ page }) => {
+  let signed = false;
+  await page.route("**/api/session", (route) => {
+    if (route.request().method() === "POST") signed = true;
+    return route.fulfill({ json: { signed } });
+  });
+});
+async function signIn(page: Page) {
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByLabel("Username").fill("tester");
+  await page.getByLabel("Password").fill("test password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
 
 test("review, save and export a speaker turn", async ({ page }) => {
   const job = {
@@ -38,7 +52,7 @@ test("review, save and export a speaker turn", async ({ page }) => {
     }),
   );
   await page.goto("/");
-  await page.getByText("Continue as demo transcriber").click();
+  await signIn(page);
   await page.getByText("demo.wav").click();
   await expect(page).toHaveURL(/\/t\/sample$/);
   await page.reload();
@@ -87,9 +101,9 @@ test("review, save and export a speaker turn", async ({ page }) => {
   ).toBeLessThanOrEqual(375);
 });
 
-test("direct links survive demo login", async ({ page }) => {
+test("direct links survive login", async ({ page }) => {
   await page.goto("/t/example");
-  await page.getByText("Continue as demo transcriber").click();
+  await signIn(page);
   await expect(page.getByRole("toolbar")).toBeVisible();
   await page.getByRole("button", { name: "New transcription" }).click();
   await expect(page).toHaveURL(/\/$/);
@@ -121,7 +135,7 @@ test("preview, submit and keep the player while the document loads", async ({
     }),
   );
   await page.goto("/");
-  await page.getByText("Continue as demo transcriber").click();
+  await signIn(page);
   await page.locator("input[type=file]").setInputFiles("public/example.mp3");
   const preview = page.getByLabel("Preview recording");
   await preview.evaluate((a: HTMLAudioElement) => a.play());
@@ -136,4 +150,35 @@ test("preview, submit and keep the player while the document loads", async ({
   await expect(page.locator(".tiptap")).toHaveText("Done");
   await expect(page.getByLabel("Speed")).toHaveValue("1.5");
   await expect(page.locator(".processing")).toHaveCount(0);
+});
+
+test("language is optional and an uncertain call asks for it", async ({ page }) => {
+  let job = {
+    id: "auto", name: "example.mp3", language: "auto", status: "Queued",
+    version: 0, detected: false, turns: [] as object[],
+  };
+  let sent = "";
+  await page.route("**/jobs", (route) => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: [] });
+    sent = route.request().postDataBuffer()!.toString("latin1");
+    return route.fulfill({ json: job });
+  });
+  await page.route("**/jobs/auto", (route) => route.fulfill({ json: job }));
+  await page.route("**/jobs/auto/language", (route) => {
+    job = { ...job, language: route.request().postDataJSON().language, status: "Queued" };
+    return route.fulfill({ json: job });
+  });
+  await page.goto("/");
+  await signIn(page);
+  const button = page.getByRole("button", { name: "Transcribe", exact: true });
+  await expect(button).toBeDisabled();
+  await page.locator("input[type=file]").setInputFiles("public/example.mp3");
+  await expect(page.getByLabel("Spoken language")).toHaveValue("auto");
+  job = { ...job, status: "Needs language" };
+  await button.click();
+  await page.getByLabel(/could not identify/).selectOption("om");
+  expect(sent).toMatch(/name="language"\r\n\r\nauto\r\n/);
+  await expect(page.locator(".processing")).toContainText("Queued");
+  job = { ...job, status: "Ready", detected: true, turns: [{ speaker: "A", start: 0, html: "<p>Done</p>" }] };
+  await expect(page.getByText("Detected language: Afaan Oromo")).toBeVisible();
 });

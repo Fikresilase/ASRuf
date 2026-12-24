@@ -21,14 +21,6 @@ jobs:
         working-directory: backend
       - run: POSTGRES_PASSWORD=test MINIO_PASSWORD=testonly docker compose config -q
       - run: POSTGRES_PASSWORD=test MINIO_PASSWORD=test docker compose --profile tunnel config -q
-      - name: Package Spark release
-        if: github.ref == 'refs/heads/main'
-        run: git archive -o spark.tar HEAD backend compose.yaml
-      - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
-        with:
-          name: spark
-          path: spark.tar
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
@@ -37,7 +29,16 @@ jobs:
         working-directory: frontend
         env:
           NEXT_PUBLIC_APP_HOST: ${{ vars.NEXT_PUBLIC_APP_HOST }}
-          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+      - name: Package Spark release
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git archive -o spark.tar HEAD backend compose.yaml
+          tar rf spark.tar --transform 's,^frontend/out,web,' frontend/out
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: spark
+          path: spark.tar
       - uses: actions/upload-artifact@v4
         with:
           name: web
@@ -47,29 +48,18 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.target == 'pages')
     concurrency: asruf-pages
     runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: web
-          path: web
-      - name: Check Pages configuration
-        id: config
-        env:
-          API_URL: ${{ vars.NEXT_PUBLIC_APP_HOST || vars.NEXT_PUBLIC_API_URL }}
-          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          node-version: 22
+      - name: Deploy the public front (asr-test.pages.dev)
+        working-directory: cloudflare/pages
         run: |
-          if [[ -z "$TOKEN" || -z "$ACCOUNT" || -z "$API_URL" ]]; then
-            echo "::warning::Deployment skipped. Configure CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and NEXT_PUBLIC_API_URL."
-            exit 0
-          fi
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-      - uses: cloudflare/wrangler-action@v3
-        if: steps.config.outputs.ready == 'true'
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy web --project-name=asruf --branch=main --commit-hash=${{ github.sha }}
+          npx --yes wrangler@4 pages deploy --branch=main
   spark:
     needs: check
     if: github.event_name == 'workflow_dispatch' && inputs.target == 'spark' && github.ref == 'refs/heads/main'
@@ -77,7 +67,9 @@ jobs:
     concurrency: asruf-demo
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: spark
       - uses: tailscale/github-action@v3
         with:
           oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
@@ -93,4 +85,4 @@ jobs:
           umask 077
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          git archive HEAD backend compose.yaml | ssh "$HOST" 'mkdir -p ~/asruf && cd ~/asruf && test -f .env && tar xf - && docker compose build api model-init && docker compose up -d --no-build --wait'
+          ssh "$HOST" 'mkdir -p ~/asruf && cd ~/asruf && test -f .env && tar xf - && docker compose build api model-init && docker compose up -d --no-build --wait && docker compose restart gateway' < spark.tar

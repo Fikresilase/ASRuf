@@ -17,7 +17,7 @@ Run `uv run --frozen pytest` from backend. For the integration test use a dispos
 
 ## Spark
 
-Prepare ~/asruf/.env using .env.example. Set WEB_ORIGIN to the exact Pages origin. Compose builds one worker image. Its model-init container fetches all five ASR checkpoints and Sortformer into the persistent models volume before the GPU worker starts. The worker reads that volume offline. No host-side model service or preinstalled weights are needed. Use [NVIDIA Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) for speaker labels. GEMMA_KEY enables proofreading through the existing /v1/chat/completions endpoint. The worker retains raw text when cleanup fails. Set MINIO_IMAGE to an available ARM64 MinIO image if the default registry tag is unavailable.
+Prepare ~/asruf/.env using .env.example. Compose builds one worker image. Its model-init container fetches all five ASR checkpoints and Sortformer into the persistent models volume before the GPU worker starts. The worker reads that volume offline. No host-side model service or preinstalled weights are needed. Use [NVIDIA Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) for speaker labels. GEMMA_KEY enables proofreading through the existing /v1/chat/completions endpoint. The worker retains raw text when cleanup fails. Set MINIO_IMAGE to an available ARM64 MinIO image if the default registry tag is unavailable.
 
 The worker currently mixes channels for diarization. Check representative stereo calls before adding direct channel routing. Use speaker numbers until a reviewer assigns identities. Long turns are split at 20 seconds and may cut words. Review against the recording.
 
@@ -33,7 +33,7 @@ For a GPU smoke test, mount a short synthetic mono 16 kHz WAV into the worker. R
 
 ## Delivery
 
-Use synthetic or authorized demo calls only. Demo login is a browser flag. Every visitor with API access can read and edit every call. Keep the service private. Protect both the Pages site and API with access controls before exposing them. Configure a private tunnel to loopback port 8108 and test browser access from the Pages origin.
+Use synthetic or authorized demo calls only. Website users share one username and password and one workspace, so each can read and edit every website call. API keys each have a separate workspace. To use the site privately, forward a local port to loopback port 8108 on Spark and open it in a browser. The gateway there serves both the site and the API.
 
 GitHub Actions checks pushes and pull requests. Manual deployment from main uses the demo environment. Configure a repository variable NEXT_PUBLIC_API_URL (HTTPS origin without trailing slash), an existing asruf Pages project and environment secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, TS_CLIENT_ID, TS_CLIENT_SECRET, SPARK_TARGET, SPARK_KEY and SPARK_KNOWN_HOSTS. Restrict the CI Tailscale identity to Spark SSH. Use a dedicated deployment key. Run the workflow manually and check the worker logs and a complete call before presenting.
 
@@ -51,10 +51,24 @@ ASRuf uses a database advisory lock to serialize its own heavy inference childre
 
 ## Protected demo hostname
 
-The optional Compose profile `tunnel` connects a dedicated Cloudflare Tunnel to `http://gateway:8080`. Only the gateway joins both Docker networks. The gateway serves the Pages build from asruf.pages.dev and forwards /api/jobs requests to FastAPI. No inbound host port is added. Keep the API loopback binding for maintenance.
+The gateway serves the site from ~/asruf/web and forwards /api/jobs, /api/session and /v1 to FastAPI. The optional Compose profile `tunnel` connects a Cloudflare Tunnel to `http://gateway:8080`. The tunnel shares a Docker network only with the gateway. The app's own login and API keys protect it, so Cloudflare Access must be off for API clients to connect.
 
-1. Protect the entire new hostname with a Cloudflare Access self-hosted application and an explicit email allowlist. Every approved user has access to all demo calls.
-2. Configure a dedicated remotely managed tunnel. Require Access JWT verification on the tunnel route for the exact Access team and application audience before enabling it. The gateway header check alone does not verify signatures.
-3. Set COMPOSE_PROFILES=tunnel and ASRUF_TUNNEL_TOKEN in Spark's private ~/asruf/.env. Never commit the token or put it in frontend variables. Deploy the matching CI release. Recreate the gateway after changing its mounted configuration.
-4. Confirm anonymous requests for /api/jobs and / return an Access challenge. Then set the GitHub Actions variable NEXT_PUBLIC_APP_HOST to the hostname alone and run the Pages workflow. The Pages client redirects to the protected host, where audio and uploads use same-origin /api. Remove NEXT_PUBLIC_APP_HOST and redeploy to revert to NEXT_PUBLIC_API_URL.
+The public address is https://asr-test.pages.dev. The Pages project in `cloudflare/pages` refuses plain-HTTP API calls and passes requests to the `asruf` Worker (`cloudflare/`), which has no public address and reaches the gateway through a Workers VPC service on a dedicated tunnel. CI deploys both.
 
+1. Set the web login before the hostname is public (see Access below).
+2. Set the GitHub secrets CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Pages: Edit, Workers Scripts: Edit, Connectivity Directory: Bind).
+3. On Spark, run `~/asruf/set-tunnel-token.sh` and paste the tunnel token at the hidden prompt. Never commit the token.
+4. Recreate the gateway after changing its mounted configuration.
+
+## Access
+
+Run these on Spark in ~/asruf. The password is typed at a hidden prompt.
+
+```bash
+docker compose exec api python access.py login USERNAME
+docker compose exec api python access.py key add TESTER_NAME
+docker compose exec api python access.py key list
+docker compose exec api python access.py key revoke TESTER_NAME
+```
+
+Setting the login signs everyone out. Only hashes are stored, so a lost key must be replaced. Limits: 5 login attempts per minute per visitor, 5 uploads per minute per key, 5 waiting recordings and 5 GB a day per key, and 30 minutes per API recording. The website allows 50 waiting recordings, 20 GB a day and 4 hours per recording. API recordings are deleted after 24 hours. Website recordings are kept. See [api.md](api.md) for testers.

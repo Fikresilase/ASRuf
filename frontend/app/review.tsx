@@ -39,11 +39,13 @@ export default function Review({
   upload,
   filename,
   lock,
+  update,
 }: {
   job?: Job;
   upload?: string;
   filename?: string;
   lock: (dirty: boolean) => void;
+  update: (job: Job) => void;
 }) {
   const ready = job?.status === "Ready";
   const stage = job?.status ?? "Uploading";
@@ -100,10 +102,24 @@ export default function Review({
     };
   }, [source, upload]);
   const name = job?.name ?? filename;
+  const [problem, report] = useState("");
+  async function choose(language: string) {
+    report("");
+    try {
+      update(await request("/" + job!.id + "/language", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language }),
+      }));
+    } catch (e) {
+      report(String(e));
+    }
+  }
   return (
     <main className="review">
       <div className="row title">
         <h1 title={name}>{name}</h1>
+        {job?.detected && <span>Detected language: {names[job.language]}</span>}
       </div>
       {source && (
         <>
@@ -150,6 +166,17 @@ export default function Review({
             <p role="alert">
               Transcription failed. Start a new transcription to try again.
             </p>
+          ) : stage === "Needs language" ? (
+            <label>
+              We could not identify the language reliably. Choose it to continue.{" "}
+              <select value="" onChange={(e) => choose(e.target.value)}>
+                <option value="" disabled>Choose language</option>
+                {Object.entries(languages).map(([id, label]) => (
+                  <option key={id} value={id}>{label}</option>
+                ))}
+              </select>
+              {problem && <p role="alert">{problem}</p>}
+            </label>
           ) : (
             <>
               <div className="progress-label">
@@ -191,7 +218,7 @@ type EditorProps = {
   playing: boolean;
 };
 
-const names = { ...languages, en: "English" };
+const names = { ...languages, en: "English", auto: "Auto-detect" };
 const targets = ["am", "en"] as const;
 type Target = typeof targets[number];
 type Translation = { turns: Turn[]; refined: boolean };

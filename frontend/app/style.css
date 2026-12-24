@@ -60,8 +60,25 @@ main {
 .signal i:nth-child(n + 53) {
   background: #95c8ba;
 }
+.login form {
+  display: grid;
+  gap: 16px;
+  max-width: 320px;
+  margin: 32px auto 0;
+  text-align: left;
+}
+.login label {
+  display: grid;
+  gap: 6px;
+}
+.login input {
+  font: inherit;
+  padding: 11px 13px;
+  border: 1px solid #c9d8d4;
+  border-radius: 8px;
+}
 .login button {
-  margin: 32px auto;
+  margin: 12px auto;
 }
 small {
   font-weight: 800;

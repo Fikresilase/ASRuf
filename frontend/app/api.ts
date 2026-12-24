@@ -1,5 +1,5 @@
 export const appHost = process.env.NEXT_PUBLIC_APP_HOST;
-export const api = appHost ? "/api" : process.env.NEXT_PUBLIC_API_URL || "http://localhost:8108";
+export const api = "/api";
 export const languages = {
   am: "Amharic",
   ar: "Arabic",
@@ -18,7 +18,8 @@ export type Job = {
   enhanced?: boolean;
   id: string;
   name: string;
-  language: keyof typeof languages | "en";
+  language: keyof typeof languages | "en" | "auto";
+  detected?: boolean;
   status: string;
   version: number;
   turns: Turn[];
@@ -47,7 +48,18 @@ export function sample(): Job {
 }
 export async function request(path: string, options?: RequestInit) {
   const response = await fetch(api + "/jobs" + path, options);
+  if (response.status === 401) window.dispatchEvent(new Event("signed-out"));
   if (!response.ok)
     throw Error((await response.json()).detail || "Request failed");
   return response.json();
+}
+export async function session(method = "GET", body?: object): Promise<boolean> {
+  const response = await fetch(api + "/session", {
+    method,
+    headers: body && { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.detail || "Request failed");
+  return result.signed;
 }

@@ -1,8 +1,8 @@
 name = "asruf"
 main = "asruf-worker.js"
 compatibility_date = "2026-12-24"
-workers_dev = true
+workers_dev = false
 
 [[vpc_services]]
 binding = "ASRUF_GATEWAY"
-service_id = "01a2795c-e4ee-7e91-b15f-891f34787e01"
+service_id = "01a2a813-0a2a-7dc3-941d-2d4b977ba0e4"

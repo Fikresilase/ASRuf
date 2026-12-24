@@ -6,7 +6,7 @@ import { languages, type Job } from "./api";
 
 type Line = { lang: Job["language"]; html: string };
 type Entry = { speaker: string; timestamp: string; lines: Line[] };
-const names = { ...languages, en: "English" };
+const names = { ...languages, en: "English", auto: "Auto-detect" };
 const ink = "163437", teal = "006D5D", muted = "496367";
 const tabStops = [{ type: TabStopType.RIGHT, position: 9360 }];
 const rule = { style: BorderStyle.SINGLE, size: 6, color: "BDD5D0", space: 6 };

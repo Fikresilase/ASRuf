@@ -14,6 +14,8 @@ LANGUAGES = {
     "so": "Ogaal-Labs/Ogaal-CTC",
 }
 BUCKET = "recordings"
+WEB = "web"  # Owner of everything uploaded through the website.
+FINISHED = ("Ready", "Failed", "Needs language")
 
 
 def db():

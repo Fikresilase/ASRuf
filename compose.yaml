@@ -7,14 +7,22 @@ x-config: &config
   MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?Set MINIO_PASSWORD}
 services:
   gateway:
-    profiles: [tunnel]
     image: nginx@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
     restart: unless-stopped
     depends_on:
       api: {condition: service_healthy}
-    networks: [default, edge]
+    networks: [front, edge]
+    ports: ["127.0.0.1:${API_PORT:-8108}:8081"]
     volumes:
       - ./backend/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./backend/api.inc:/etc/nginx/api.inc:ro
+      - ./web:/web:ro
+    user: "101:101"
+    read_only: true
+    tmpfs: ["/run:mode=1777", "/var/cache/nginx:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
   tunnel:
     profiles: [tunnel]
     image: cloudflare/cloudflared@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
@@ -26,6 +34,7 @@ services:
     depends_on: [gateway]
     read_only: true
     cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
   postgres:
     restart: unless-stopped
     image: postgres:17.10-alpine
@@ -47,11 +56,14 @@ services:
     volumes: [objects:/data]
   api:
     build: ./backend
-    environment:
-      <<: *config
-      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
-    ports: ["127.0.0.1:${API_PORT:-8108}:8000"]
+    environment: *config
+    networks: [default, front]
     restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=1g,mode=1777"]  # Uploads wait here while they arrive.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
     depends_on:
       postgres: {condition: service_healthy}
       minio: {condition: service_started}
@@ -79,6 +91,8 @@ services:
     image: asruf-worker:local
     pull_policy: never
     command: ["python", "-u", "translation.py"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: 8g
     memswap_limit: 8g
     gpus: all
@@ -96,6 +110,8 @@ services:
     volumes: [models:/models:ro]
   worker:
     image: asruf-worker:local
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: 14g
     memswap_limit: 14g
     pull_policy: never
@@ -109,6 +125,7 @@ services:
     volumes:
       - models:/models:ro
 networks:
+  front:
   edge:
 volumes:
   db:

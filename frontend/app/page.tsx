@@ -14,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Review from "./review";
-import { appHost, request, session, languages, sample, type Job } from "./api";
+import { appHost, request, session, languages, type Job } from "./api";
 
 export default function Home() {
   const path = usePathname();
@@ -76,8 +76,8 @@ export default function Home() {
     toggle(false);
     warn("");
     window.scrollTo(0, 0);
-    if (!id || id === "example") {
-      open(id ? sample() : undefined);
+    if (!id) {
+      open(undefined);
       fetching(false);
       return;
     }
@@ -299,15 +299,6 @@ export default function Home() {
                   </div>
                 </div>
               ))}
-              <button
-                className="entry"
-                disabled={blocked}
-                aria-current={doc?.id === "example" ? "page" : undefined}
-                onClick={() => navigate("example")}
-              >
-                <FileAudio />
-                Sample call
-              </button>
             </nav>
             <button
               aria-label="Sign out"

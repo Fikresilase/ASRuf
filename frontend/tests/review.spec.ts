@@ -14,6 +14,25 @@ async function signIn(page: Page) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+// Two seconds of silence, so tests need no audio file.
+function silence() {
+  const audio = Buffer.alloc(44 + 480000);
+  audio.write("RIFF");
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write("WAVEfmt ", 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(8000, 24);
+  audio.writeUInt32LE(16000, 28);
+  audio.writeUInt16LE(2, 32);
+  audio.writeUInt16LE(16, 34);
+  audio.write("data", 36);
+  audio.writeUInt32LE(480000, 40);
+  return audio;
+}
+const upload = () => ({ name: "example.wav", mimeType: "audio/wav", buffer: silence() });
+
 test("review, save and export a speaker turn", async ({ page }) => {
   const job = {
     id: "sample",
@@ -31,19 +50,7 @@ test("review, save and export a speaker turn", async ({ page }) => {
     }
     return route.fulfill({ json: job });
   });
-  const audio = Buffer.alloc(44 + 32000);
-  audio.write("RIFF");
-  audio.writeUInt32LE(audio.length - 8, 4);
-  audio.write("WAVEfmt ", 8);
-  audio.writeUInt32LE(16, 16);
-  audio.writeUInt16LE(1, 20);
-  audio.writeUInt16LE(1, 22);
-  audio.writeUInt32LE(8000, 24);
-  audio.writeUInt32LE(16000, 28);
-  audio.writeUInt16LE(2, 32);
-  audio.writeUInt16LE(16, 34);
-  audio.write("data", 36);
-  audio.writeUInt32LE(32000, 40);
+  const audio = silence();
   await page.route("**/jobs/sample/audio", (route) =>
     route.fulfill({
       contentType: "audio/wav",
@@ -92,8 +99,8 @@ test("review, save and export a speaker turn", async ({ page }) => {
   await expect(page.locator("nav")).toBeVisible();
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByLabel("Open sidebar").click();
-  await page.getByText("Sample call", { exact: true }).click();
-  await expect(page).toHaveURL(/\/t\/example$/);
+  await page.locator("aside").getByRole("button", { name: "demo.wav", exact: true }).click();
+  await expect(page).toHaveURL(/\/t\/sample$/);
   await expect(page.getByRole("toolbar")).toBeVisible();
   await expect(page.locator("aside")).toBeHidden();
   expect(
@@ -102,7 +109,13 @@ test("review, save and export a speaker turn", async ({ page }) => {
 });
 
 test("direct links survive login", async ({ page }) => {
-  await page.goto("/t/example");
+  await page.route("**/jobs", (route) => route.fulfill({ json: [] }));
+  await page.route("**/jobs/linked", (route) =>
+    route.fulfill({
+      json: { id: "linked", name: "linked.wav", language: "am", status: "Ready", version: 0, turns: [{ speaker: "A", start: 0, html: "<p>Hi</p>" }] },
+    }),
+  );
+  await page.goto("/t/linked");
   await signIn(page);
   await expect(page.getByRole("toolbar")).toBeVisible();
   await page.getByRole("button", { name: "New transcription" }).click();
@@ -113,7 +126,7 @@ test("preview, submit and keep the player while the document loads", async ({
 }) => {
   const job = {
     id: "fresh",
-    name: "example.mp3",
+    name: "example.wav",
     language: "ar",
     status: "Queued",
     version: 0,
@@ -136,7 +149,7 @@ test("preview, submit and keep the player while the document loads", async ({
   );
   await page.goto("/");
   await signIn(page);
-  await page.locator("input[type=file]").setInputFiles("public/example.mp3");
+  await page.locator("input[type=file]").setInputFiles(upload());
   const preview = page.getByLabel("Preview recording");
   await preview.evaluate((a: HTMLAudioElement) => a.play());
   await page.getByLabel("Spoken language").selectOption("ar");
@@ -154,7 +167,7 @@ test("preview, submit and keep the player while the document loads", async ({
 
 test("language is optional and an uncertain call asks for it", async ({ page }) => {
   let job = {
-    id: "auto", name: "example.mp3", language: "auto", status: "Queued",
+    id: "auto", name: "example.wav", language: "auto", status: "Queued",
     version: 0, detected: false, turns: [] as object[],
   };
   let sent = "";
@@ -172,7 +185,7 @@ test("language is optional and an uncertain call asks for it", async ({ page }) 
   await signIn(page);
   const button = page.getByRole("button", { name: "Transcribe", exact: true });
   await expect(button).toBeDisabled();
-  await page.locator("input[type=file]").setInputFiles("public/example.mp3");
+  await page.locator("input[type=file]").setInputFiles(upload());
   await expect(page.getByLabel("Spoken language")).toHaveValue("auto");
   job = { ...job, status: "Needs language" };
   await button.click();
@@ -181,4 +194,27 @@ test("language is optional and an uncertain call asks for it", async ({ page }) 
   await expect(page.locator(".processing")).toContainText("Queued");
   job = { ...job, status: "Ready", detected: true, turns: [{ speaker: "A", start: 0, html: "<p>Done</p>" }] };
   await expect(page.getByText("Detected language: Afaan Oromo")).toBeVisible();
+});
+
+test("rename and delete a recording", async ({ page }) => {
+  let jobs = [{ id: "one", name: "first.wav" }].map((j) => ({ ...j, language: "am", status: "Ready", version: 0 }));
+  await page.route("**/jobs", (route) => route.fulfill({ json: jobs }));
+  await page.route("**/jobs/one", (route) => {
+    if (route.request().method() === "DELETE") {
+      jobs = [];
+      return route.fulfill({ status: 204 });
+    }
+    jobs = jobs.map((j) => ({ ...j, name: route.request().postDataJSON().name as string }));
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/");
+  await signIn(page);
+  await page.getByRole("button", { name: "first.wav", exact: true }).hover();
+  await page.getByRole("button", { name: "Rename first.wav" }).click();
+  await page.getByLabel("Title").fill("second.wav");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "second.wav", exact: true }).hover();
+  await page.getByRole("button", { name: "Delete second.wav" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.locator("nav")).not.toContainText("second.wav");
 });

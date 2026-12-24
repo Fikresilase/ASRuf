@@ -54,11 +54,9 @@ export default function Review({
   const source =
     (enhanced && job?.enhanced && api + "/jobs/" + job.id + "/audio?enhanced=true") ||
     upload ||
-    (job?.id === "example"
-      ? "/example.mp3"
-      : job && !["Queued", "Preparing audio", "Failed"].includes(stage)
-        ? api + "/jobs/" + job.id + "/audio"
-        : "");
+    (job && !["Queued", "Preparing audio", "Failed"].includes(stage)
+      ? api + "/jobs/" + job.id + "/audio"
+      : "");
   const [playing, play] = useState(false),
     [time, tick] = useState(0),
     [failed, fail] = useState(false);
@@ -237,16 +235,6 @@ function DocumentEditor({ job, lock, wave, time, playing }: EditorProps) {
     async function load(lang: Target, restart = false) {
       if (job.language === lang || results[lang] ||
           job.turns.every((t) => t.translations?.[lang] !== undefined)) return;
-      if (job.id === "example") {
-        const lines = [
-        "ሰላም። ይህ የድጋፍ ማዕከል ነው። ዛሬ ስለ ስልክዎ እንዴት ልርዳዎት?",
-        "ስልኬ ዛሬ ጠዋት መሥራት አቆመ። ቁጥሬ አምስት አራት ሦስት ሁለት አንድ ነው።",
-      ];
-        const turns = JSON.parse(sessionStorage.getItem("/example/translations/am?source=0") || "null") ??
-          job.turns.map((turn, i) => ({ ...turn, html: "<p>" + lines[i] + "</p>" }));
-        receive((old) => ({ ...old, am: { turns, refined: true } }));
-        return;
-      }
       try {
         const path = "/" + job.id + "/translations/" + lang + "?source=" + source;
         const result = await request(path + (restart ? "&retry=true" : ""), {
@@ -303,12 +291,6 @@ function DocumentEditor({ job, lock, wave, time, playing }: EditorProps) {
           }
           return { ...turn, translations };
         });
-        if (job.id === "example") {
-          sessionStorage.setItem("example", JSON.stringify(combined));
-          version.current++;
-          persisted.current = snapshot;
-          continue;
-        }
         const result = await request("/" + job.id, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -458,14 +440,10 @@ function DocumentEditor({ job, lock, wave, time, playing }: EditorProps) {
             <List />
           </button>
         </div>
-        {job.id === "example" ? (
-          <p className="notice">Scripted sample � Edits stay in this tab</p>
-        ) : (
-          !job.cleaned && (
-            <p className="notice">
-              Cleanup unavailable or incomplete. Check the recording.
-            </p>
-          )
+        {!job.cleaned && (
+          <p className="notice">
+            Cleanup unavailable or incomplete. Check the recording.
+          </p>
         )}
         {needed.map((lang) => {
           if (results[lang]?.refined === false)

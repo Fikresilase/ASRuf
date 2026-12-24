@@ -110,6 +110,12 @@ def trim_decoders(keep=None):
     # Preserve the hot decoder while idle unless memory is critically low.
     # A request for a different language can still reclaim it at 12 GiB.
     free = decoder_headroom()
+    if keep is None and free < CRITICAL_GIB:
+        # Warm-up can leave large unused CUDA blocks. Recheck before eviction.
+        import torch
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+            free = decoder_headroom()
     if keep is None and free >= CRITICAL_GIB:
         keep = next(reversed(decoders))
     if free >= HEADROOM_GIB or (len(decoders) == 1 and keep in decoders):
@@ -122,7 +128,7 @@ def trim_decoders(keep=None):
         if lang != keep:
             del decoders[lang]
             release_unused()
-            logging.info("Evicted idle ASR decoder %s", lang)
+            print(f"Evicted idle ASR decoder {lang}, initial headroom {free:.2f} GiB", flush=True)
 
 
 def load_decoder(lang):
@@ -477,10 +483,10 @@ def main():
             job = lock.execute("""SELECT * FROM jobs WHERE status NOT IN ('Ready','Failed')
                                 ORDER BY created LIMIT 1""").fetchone()
             if not job:
-                trim_decoders()
                 # Wake immediately on commit. Periodically recheck memory and
                 # recover jobs from older API instances that don't notify.
-                list(lock.notifies(timeout=15, stop_after=1))
+                if not list(lock.notifies(timeout=15, stop_after=1)):
+                    trim_decoders()
                 continue
             uid = job["id"]
             try:

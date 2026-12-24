@@ -113,12 +113,14 @@ def test_upload_notifies_worker(monkeypatch):
     conn.notifies.return_value = iter(["notification"])
     monkeypatch.setattr(worker, "db", db)
     monkeypatch.setattr(worker, "warm", Mock())
+    monkeypatch.setattr(worker, "trim_decoders", Mock())
     monkeypatch.setattr(worker, "status", Mock())
     monkeypatch.setattr(worker, "recognize", Mock(side_effect=SystemExit))
     with pytest.raises(SystemExit):
         worker.main()
     assert conn.execute.call_args_list[1].args == ("LISTEN asruf_jobs",)
     conn.notifies.assert_called_once_with(timeout=15, stop_after=1)
+    worker.trim_decoders.assert_not_called()
     worker.recognize.assert_called_once_with("test", "am")
 
 
@@ -148,6 +150,14 @@ def test_decoder_pressure(monkeypatch):
     worker.trim_decoders()
     worker.release_unused.assert_not_called()
     free = 2
+    import sys
+    torch = Mock()
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(worker, "decoder_headroom", Mock(side_effect=[2, 5]))
+    worker.trim_decoders()
+    torch.cuda.empty_cache.assert_called_once()
+    assert list(worker.decoders) == ["om"]
+    monkeypatch.setattr(worker, "decoder_headroom", lambda: free)
     worker.trim_decoders()
     assert not worker.decoders
 
